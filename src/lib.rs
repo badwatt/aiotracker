@@ -75,7 +75,7 @@ pub struct Snapshot {
     pub items: Vec<Value>,
 }
 impl Snapshot {
-    fn response(mut self, source: &str, since: Option<&str>) -> Result<Value> {
+    fn response(mut self, source: &str, _since: Option<&str>) -> Result<Value> {
         self.items
             .sort_by_key(|v| std::cmp::Reverse(v["at"].as_i64()));
         self.items.truncate(500);
@@ -85,11 +85,9 @@ impl Snapshot {
         serde_json::to_writer(&mut hash, &(&self.watched, &self.watchlist, &self.ratings))
             .map_err(|_| INTERNAL)?;
         let version = format!("{:x}", hash.finalize());
-        if since == Some(&version) {
-            self.watched = None;
-            self.watchlist = None;
-            self.ratings = None;
-        }
+        // Always return the complete blocks: AIOStreams records our version even
+        // when its echo window skips a local edit, so honoring `since` here would
+        // permanently hide that title until the tracker changes again.
         let mut response = serde_json::to_value(self).map_err(|_| INTERNAL)?;
         response["version"] = json!(version);
         Ok(response)

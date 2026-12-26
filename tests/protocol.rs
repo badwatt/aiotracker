@@ -94,6 +94,8 @@ async fn protected_manifest_retry_and_version_gate() {
         .json::<Value>()
         .await
         .unwrap();
-    assert!(cached.get("watched").is_none());
+    assert_eq!(cached["version"], data["version"]);
+    assert_eq!(cached["watched"]["movies"][0], "tt1");
+    assert_eq!(cached["watchlist"][0]["metaId"], "tt1");
     assert_eq!(cached["items"], data["items"]);
 }
