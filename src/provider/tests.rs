@@ -41,7 +41,13 @@ async fn providers_round_trip_and_fail_closed() {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         remote.base = format!("http://{}", socket.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+        assert_eq!(remote.events().contains(&"unwatchlisted"), service != Simkl);
         let data = remote.read().await.unwrap();
+        println!(
+            "fixture {} {}",
+            service.key(),
+            data.clone().response(service.key(), None).unwrap()
+        );
         assert_eq!(data.watched.unwrap()["episodes"][0], "tt456:2:7");
         assert_eq!(data.watchlist.unwrap()[0]["metaId"], "tt123");
         assert_eq!(data.ratings.unwrap()[0]["rating"], 8);

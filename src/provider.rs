@@ -167,6 +167,13 @@ impl Tracker for Remote {
     fn features(&self) -> Features {
         self.cfg.features
     }
+    fn events(&self) -> Vec<&'static str> {
+        let mut events = self.features().events();
+        if self.cfg.service == Simkl {
+            events.retain(|name| *name != "unwatchlisted");
+        }
+        events
+    }
     async fn read(&self) -> Result<Snapshot> {
         self.load().await
     }

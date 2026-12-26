@@ -97,6 +97,9 @@ impl Snapshot {
 pub trait Tracker: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn features(&self) -> Features;
+    fn events(&self) -> Vec<&'static str> {
+        self.features().events()
+    }
     fn read(&self) -> impl Future<Output = Result<Snapshot>> + Send;
     fn send(&self, kind: &str, event: &Event) -> impl Future<Output = Result<()>> + Send;
 }
@@ -160,9 +163,16 @@ async fn manifest<T: Tracker>(
 ) -> Result<Json<Value>> {
     let account = app.account(&token).await?;
     let f = account.tracker.features();
-    Ok(Json(
-        json!({"id":format!("org.aiotracker.{}",account.tracker.name()),"name":"AIOTracker","version":env!("CARGO_PKG_VERSION"),"types":["movie","series"],"catalogs":[],"resources":[{"name":"watch_state","types":["movie","series"],"idPrefixes":["tt","tmdb:","tvdb:"]}],"watchState":{"version":2,"push":{"events":f.events(),"bulk":false},"pull":{"items":f.progress||f.history,"watched":f.history,"watchlist":f.favourites,"ratings":f.ratings,"ttlSeconds":300}}}),
-    ))
+    Ok(Json(json!({
+        "id":format!("org.aiotracker.{}",account.tracker.name()),
+        "name":"AIOTracker", "version":env!("CARGO_PKG_VERSION"),
+        "types":["movie","series"], "catalogs":[],
+        "resources":[{"name":"watch_state","types":["movie","series"],"idPrefixes":["tt","tmdb:","tvdb:"]}],
+        "watchState":{
+            "version":2, "push":{"events":account.tracker.events(),"bulk":false},
+            "pull":{"items":f.progress||f.history,"watched":f.history,"watchlist":f.favourites,"ratings":f.ratings,"ttlSeconds":300}
+        }
+    })))
 }
 #[derive(Deserialize)]
 struct Since {
@@ -190,7 +200,7 @@ async fn push<T: Tracker>(
         || e.id.is_empty()
         || e.meta_id.is_empty()
         || file.strip_suffix(".json") != Some(e.video_id.as_ref().unwrap_or(&e.meta_id))
-        || !f.events().contains(&e.event.as_str())
+        || !tracker.events().contains(&e.event.as_str())
         || (e.event == "rated" && !e.rating.is_some_and(|v| (0.0..=10.0).contains(&v)))
     {
         return Err(BAD);
