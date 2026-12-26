@@ -27,10 +27,16 @@ Edita `.env`. Mantén `WEB_UI_ENABLED=false`, elige `PRIMARY_TRACKER` y completa
 
 `SYNC_FAVOURITES`, `SYNC_HISTORY`, `SYNC_PROGRESS` y `SYNC_RATINGS` aceptan `true` o `false`. Activa al menos una. En headless no se montan rutas de configuración, administración ni alta aunque `REGISTRATION_ENABLED=true`.
 
+Para usar la imagen de GitHub Container Registry (Linux amd64) sin compilar, añade `AIOTRACKER_IMAGE=ghcr.io/badwatt/aiotracker:latest` a `.env` y ejecuta:
+
 ```sh
-docker compose up -d --build
-docker compose logs aiotracker
+docker compose pull aiotracker
+docker compose up -d --no-build
 ```
+
+[GitHub Actions](https://github.com/badwatt/aiotracker/actions/workflows/ghcr.yml) ejecuta las pruebas y verifica el manifest antes de publicar `latest` y `sha-<SHA completo>` en cada push a `main`. Para fijar una versión usa la etiqueta del commit en lugar de `latest`. Si el paquete es privado, inicia sesión con `docker login ghcr.io` y una credencial con `read:packages`.
+
+Para compilar localmente, deja `AIOTRACKER_IMAGE` sin definir y ejecuta `docker compose up -d --build`.
 
 Compose escucha en `127.0.0.1:8080` (cambia `HOST_PORT` si es necesario). Guarda SQLite en el volumen `data`. Para arrancar sin Docker, exporta las variables al entorno y ejecuta `cargo run --locked --release`; el binario no carga `.env`. `LISTEN_ADDR` y `DATABASE_PATH` se definen en Compose o directamente en el entorno del binario.
 
