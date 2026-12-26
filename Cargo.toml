@@ -12,6 +12,8 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+askama = { version = "0.14", default-features = false, features = ["derive", "std"] }
+getrandom = "0.3"
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIOTracker · Sincronización</title>
+<style>
+:root{color-scheme:dark;--ink:#f3f6eb;--lime:#caf477;--line:#444b47;font:100%/1.5 system-ui,sans-serif;background:#151917;color:var(--ink);accent-color:var(--lime)}
+*{box-sizing:border-box}body{max-width:60rem;margin:auto;padding:clamp(1rem,5vw,4rem)}header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;font:600 .85rem monospace}header{border-bottom:1px solid var(--line);padding-bottom:1.5rem}strong{font:800 1.35rem system-ui;letter-spacing:-.05em}strong:before{content:'◍';color:var(--lime);margin-right:.5rem}h1{font-size:clamp(2rem,6vw,3.8rem);line-height:1.05;letter-spacing:-.055em;margin:3rem 0 1rem}p,small,footer{color:#bdc6be}p{max-width:60ch;margin:0 0 1.5rem}form{display:grid;gap:1rem}fieldset{border:0;margin:0;min-width:0;padding:0}legend,summary{font-weight:650}legend{padding:0 0 .7rem;color:var(--lime)}input,select,button{display:block;color:inherit;font:inherit;width:100%;margin-top:.35rem;border:1px solid #67736a;background:#202722;padding:.65rem .8rem;border-radius:.35rem}button,summary{cursor:pointer}button{background:var(--lime);color:#18210e;font-weight:700;border:none}button:hover{background:#e2ffab}:focus-visible{outline:3px solid #a2dcff;outline-offset:3px}input[type=checkbox]{display:inline;width:1.2rem;height:1.2rem;vertical-align:middle;margin:0 .6rem 0 0}.options label{display:block;padding:.68rem 0;border-bottom:1px solid var(--line)}.grid{display:grid;gap:2rem;margin:2.5rem 0}details,footer{border-top:1px solid var(--line);padding:1.25rem 0}details form{margin-top:1rem;max-width:30rem}output{display:block;border-left:3px solid var(--lime);padding:1rem;background:#252f23;margin-top:1rem}code{display:block;overflow-wrap:anywhere;user-select:all;color:var(--lime);margin-top:.7rem}footer{margin-top:2rem}@media(min-width:44rem){.grid{grid-template-columns:1.2fr 1fr;gap:4rem}.grid button{grid-column:2}.options{grid-column:2;grid-row:1/4}}
+</style></head><body>
+<header><strong>AIOTracker</strong><span>watch_state / v2</span></header>
+<main>
+{% if !message.is_empty() %}<output>{{ message }}<code>{{ secret }}{{ manifest }}</code></output>{% endif %}
+{% if !users.is_empty() %}<ul>{% for user in users %}<li>{{ user }}</li>{% endfor %}</ul>{% endif %}
+<h1>Sincroniza AIOStreams</h1>
+<p>Conecta una cuenta por perfil. La lista de pendientes aparecerá en Favourites y las reproducciones en Activity.</p>
+{% if registration %}<details><summary>Crear una cuenta</summary><form method="post" action="/register"><label>Nombre de usuario<input name="name" autocomplete="username" pattern="[A-Za-z0-9_\-]{1,40}" required></label><small>Hasta 40 letras latinas sin acentos, números, guiones o guiones bajos.</small><button>Obtener clave personal</button></form></details>{% else %}<p>Registro cerrado. Pide tu clave personal al administrador.</p>{% endif %}
+<form method="post" action="/configure" class="grid">
+<label>Clave personal de AIOTracker<input type="password" name="key" required autocomplete="current-password"></label>
+<label>Servicio<select name="service"><option value="trakt">Trakt</option><option value="wetrakr">WeTrakr</option><option value="simkl">Simkl</option><option value="mdblist">MDBList</option></select></label>
+<label>Client ID <small>· salvo MDBList</small><input name="client_id" autocomplete="off" spellcheck="false"></label>
+<label>Token de acceso o API key de MDBList<input type="password" name="token" autocomplete="off" required></label>
+<fieldset class="options"><legend>Qué sincronizar</legend>
+<label><input name="favourites" type="checkbox" checked>Favoritos</label>
+<label><input name="history" type="checkbox" checked>Historial</label>
+<label><input name="progress" type="checkbox" checked>Continuar viendo</label>
+<label><input name="ratings" type="checkbox" checked>Valoraciones</label>
+<small>Selecciona al menos una opción. Al guardar se sustituye la configuración anterior.</small></fieldset>
+<button>Guardar y obtener URL</button></form>
+<details><summary>Administrar usuarios</summary><form method="post" action="/admin">
+<label>Clave de administración<input name="key" type="password" autocomplete="current-password" required></label>
+<label>Acción<select name="action"><option value="list">Listar usuarios</option><option value="create">Crear usuario</option><option value="revoke">Eliminar usuario y revocar URL</option></select></label>
+<label>Usuario <small>· solo para crear o eliminar</small><input name="name" maxlength="40" autocomplete="off"></label><button>Aplicar acción</button></form></details>
+</main><footer>AIOTracker / Servidor propio</footer></body></html>

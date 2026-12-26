@@ -62,6 +62,7 @@ pub struct Event {
     pub played: bool,
 }
 pub mod provider;
+pub mod web;
 #[derive(Default, Serialize, Clone)]
 pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]

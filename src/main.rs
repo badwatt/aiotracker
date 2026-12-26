@@ -52,7 +52,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Connection::open(env::var("DATABASE_PATH").unwrap_or_else(|_| "aiotracker.sqlite".into()))?;
     let app = App::new(db)?;
     let router = if flag("WEB_UI_ENABLED", false)? {
-        return Err("web UI unavailable".into());
+        aiotracker::web::router(
+            app,
+            setting("ADMIN_TOKEN"),
+            setting("PUBLIC_URL"),
+            flag("REGISTRATION_ENABLED", false)?,
+        )
+        .await?
     } else {
         let (token, remote) = headless()?;
         app.install(&token, remote).await;
