@@ -56,6 +56,37 @@ async fn trakt_unplayed_episode_removes_the_show_episode() {
 }
 
 #[tokio::test]
+async fn trakt_unplayed_missing_history_is_idempotent() {
+    let stub = Router::new().fallback(any(|_: Uri, _: Bytes| async {
+        Ok::<_, StatusCode>(Json(json!({
+            "deleted":{"movies":0,"episodes":0},
+            "not_found":{"episodes":[],"movies":[],"seasons":[{"ids":{"imdb":"tt10231312","tmdb":97727},"seasons":[{"episodes":[{"number":1}],"number":2}]}],"shows":[],"users":[]}
+        })))
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Trakt,
+        client_id: "client".into(),
+        token: "secret".into(),
+        features: Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let event: Event = serde_json::from_value(json!({
+        "id":"unplayed-missing","event":"unplayed","at":123,"metaId":"tt10231312","videoId":"tt10231312:2:1","season":2,"episode":1,"ids":{"imdb":"tt10231312"}
+    }))
+    .unwrap();
+    remote.send("series", &event).await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {

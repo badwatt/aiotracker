@@ -148,12 +148,18 @@ impl Remote {
                 );
             })?;
         let bytes = res.bytes().await.map_err(|_| UP)?;
+        let remove = path.ends_with("/remove")
+            || path.ends_with("/remove/all")
+            || path == "/watchlist/items";
         if !bytes.is_empty() {
             let v: Value = serde_json::from_slice(&bytes).map_err(|_| UP)?;
-            if ["not_found", "errored", "errors", "error"]
-                .iter()
-                .any(|k| has_errors(&v[k]))
-            {
+            // A removal of an item the tracker does not have is idempotent, not an error.
+            let keys: &[&str] = if remove {
+                &["errored", "errors", "error"]
+            } else {
+                &["not_found", "errored", "errors", "error"]
+            };
+            if keys.iter().any(|k| has_errors(&v[*k])) {
                 let summary: String = v.to_string().chars().take(300).collect();
                 eprintln!(
                     "provider {} write {} rejected: {}",
@@ -163,7 +169,7 @@ impl Remote {
                 );
                 return Err(UP);
             }
-            if path.ends_with("/remove") {
+            if remove {
                 let summary: String = v.to_string().chars().take(300).collect();
                 eprintln!(
                     "provider {} write {} response: {}",
@@ -172,7 +178,7 @@ impl Remote {
                     summary
                 );
             }
-        } else if path.ends_with("/remove") {
+        } else if remove {
             eprintln!(
                 "provider {} write {} returned empty body",
                 self.name(),
