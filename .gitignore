@@ -1,0 +1,10 @@
+/.research/
+/.pi/
+/target/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
