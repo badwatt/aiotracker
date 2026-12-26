@@ -54,7 +54,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = if flag("WEB_UI_ENABLED", false)? {
         aiotracker::web::router(
             app,
-            setting("ADMIN_TOKEN"),
+            setting("ADMIN_EMAIL"),
+            setting("ADMIN_PASSWORD"),
             setting("PUBLIC_URL"),
             flag("REGISTRATION_ENABLED", false)?,
         )

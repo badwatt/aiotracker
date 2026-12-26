@@ -4,6 +4,7 @@ use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::Client;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 async fn listen(router: Router) -> String {
     let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -11,15 +12,167 @@ async fn listen(router: Router) -> String {
     tokio::spawn(async move { axum::serve(sock, router).await.unwrap() });
     base
 }
+
+fn client() -> Client {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+const ADMIN_EMAIL: &str = "admin@example.org";
+const ADMIN_PASSWORD: &str = "correct horse battery staple";
+
+async fn init_app(app: &Arc<App<Remote>>, base: &str, registration: bool) {
+    let _ = router(
+        app.clone(),
+        ADMIN_EMAIL.into(),
+        ADMIN_PASSWORD.into(),
+        base.into(),
+        registration,
+    )
+    .await
+    .unwrap();
+}
+
+fn cookie_pair(response: &reqwest::Response) -> String {
+    response.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn login(
+    http: &Client,
+    site: &str,
+    origin: &str,
+    email: &str,
+    password: &str,
+) -> reqwest::Response {
+    http.post(format!("{site}/login"))
+        .header("origin", origin)
+        .form(&[("email", email), ("password", password)])
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn smtp_stub() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let captured = messages.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let captured = captured.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = stream.into_split();
+                let mut reader = BufReader::new(r);
+                let mut line = String::new();
+                let mut data = String::new();
+                let _ = w.write_all(b"220 localhost ESMTP\r\n").await;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.starts_with("DATA") {
+                        let _ = w.write_all(b"354 End data\r\n").await;
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                break;
+                            }
+                            if line == ".\r\n" || line == ".\n" {
+                                break;
+                            }
+                            data.push_str(&line);
+                        }
+                        captured.lock().await.push(std::mem::take(&mut data));
+                        let _ = w.write_all(b"250 OK\r\n").await;
+                    } else if trimmed.starts_with("QUIT") {
+                        let _ = w.write_all(b"221 Bye\r\n").await;
+                        break;
+                    } else if trimmed.starts_with("EHLO") {
+                        let _ = w.write_all(b"250-localhost\r\n250 OK\r\n").await;
+                    } else if trimmed.starts_with("HELO") {
+                        let _ = w.write_all(b"250 localhost\r\n").await;
+                    } else {
+                        let _ = w.write_all(b"250 OK\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+    (port, messages)
+}
+
+fn decode_qp(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+                i += 3;
+                continue;
+            }
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+                continue;
+            }
+            if let (Some(a), Some(b)) = (bytes.get(i + 1), bytes.get(i + 2))
+                && let Ok(value) = u8::from_str_radix(&format!("{}{}", *a as char, *b as char), 16)
+            {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+async fn wait_link(messages: &Arc<Mutex<Vec<String>>>, base: &str, fragment: &str) -> String {
+    for _ in 0..100 {
+        let mut copy = messages.lock().await;
+        if let Some(index) = copy
+            .iter()
+            .position(|body| decode_qp(body).contains(fragment))
+        {
+            let body = decode_qp(&copy.remove(index));
+            let pos = body.find(fragment).unwrap();
+            let start = body[..pos].rfind("http").unwrap_or(pos);
+            let rest = &body[start..];
+            let url = rest.split_whitespace().next().unwrap_or("");
+            if url.starts_with(base) {
+                return url.to_string();
+            }
+        }
+        drop(copy);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "email with {fragment} was not sent: {:?}",
+        *messages.lock().await
+    );
+}
+
 #[tokio::test]
 async fn pkce_callback_rotation_and_revocation() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
-        let admin = "z".repeat(48);
         let base = "https://tracker.example";
-        let _ = router(app.clone(), admin.clone(), base.into(), false)
-            .await
-            .unwrap();
+        init_app(&app, base, false).await;
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
         let endpoint = post(move |h: HeaderMap, b: Bytes| {
@@ -56,7 +209,8 @@ async fn pkce_callback_rotation_and_revocation() {
         info.test_url = Some(format!("{exchange}/token"));
         let web = Arc::new(Web {
             app: app.clone(),
-            admin: digest(&admin),
+            admin: ADMIN_EMAIL.into(),
+            mail: None,
             base: base.into(),
             registration: false,
             clients: HashMap::from([(service.key().to_string(), info)]),
@@ -64,44 +218,36 @@ async fn pkce_callback_rotation_and_revocation() {
             http: Client::new(),
         });
         let site = listen(routes(web)).await;
-        let http = Client::new();
-        let manage = |action: &str| {
-            http.post(format!("{site}/admin"))
-                .form(&[("action", action), ("name", "alice"), ("key", &admin)])
-                .send()
-        };
-        let html = manage("create").await.unwrap().text().await.unwrap();
-        let key = html
-            .split("<code>")
-            .nth(1)
-            .unwrap()
-            .split('<')
-            .next()
+        let http = client();
+        let login_response = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+        assert_eq!(login_response.status(), 303);
+        let admin_cookie = cookie_pair(&login_response);
+        assert!(
+            login_response.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .contains("HttpOnly")
+        );
+        assert_eq!(login_response.headers()["x-frame-options"], "DENY");
+        assert_eq!(login_response.headers()["referrer-policy"], "no-referrer");
+        assert_eq!(
+            login_response.headers()["strict-transport-security"],
+            "max-age=31536000"
+        );
+        let start = http
+            .post(format!("{site}/oauth/start"))
+            .header("origin", base)
+            .header("cookie", &admin_cookie)
+            .form(&[("service", service.key()), ("history", "on")])
+            .send()
+            .await
             .unwrap();
-        let start = |origin: &str| {
-            http.post(format!("{site}/oauth/start"))
-                .header("origin", origin)
-                .form(&[("key", key), ("service", service.key()), ("history", "on")])
-                .send()
-        };
-        assert_eq!(start("https://other.example").await.unwrap().status(), 403);
-        let res = start(base).await.unwrap();
-        assert_eq!(res.status(), 200);
-        let cookie = res.headers()["set-cookie"].to_str().unwrap().to_string();
-        assert!(cookie.contains("HttpOnly") && cookie.contains("Secure"));
-        let html = res.text().await.unwrap();
-        let url = html
-            .split("href=\"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap()
-            .replace("&#38;", "&")
-            .replace("&amp;", "&")
-            .replace("&#x26;", "&");
-        let auth = reqwest::Url::parse(&url).unwrap();
-        let query = auth.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        assert_eq!(start.status(), 303);
+        let location = reqwest::Url::parse(start.headers()["location"].to_str().unwrap()).unwrap();
+        let query = location
+            .query_pairs()
+            .into_owned()
+            .collect::<HashMap<_, _>>();
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(
             query["redirect_uri"],
@@ -113,20 +259,26 @@ async fn pkce_callback_rotation_and_revocation() {
                 .header("cookie", cookie)
                 .send()
         };
-        assert_eq!(callback("aio_oauth=wrong").await.unwrap().status(), 403);
-        let valid = cookie.split(';').next().unwrap();
-        let html = callback(valid).await.unwrap().text().await.unwrap();
+        assert_eq!(callback("aio_session=wrong").await.unwrap().status(), 401);
+        let done = callback(&admin_cookie).await.unwrap();
+        assert_eq!(done.status(), 303);
+        let html = http
+            .get(format!("{site}/"))
+            .header("cookie", &admin_cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         assert!(!html.contains("access1"));
         assert!(html.contains("manifest.json"));
-        assert_eq!(callback(valid).await.unwrap().status(), 400);
         let token = html
-            .split("<code>")
-            .nth(1)
+            .split("/")
+            .find(|part| part.len() == 64)
             .unwrap()
-            .split('/')
-            .nth(3)
-            .unwrap();
-        let account = app.account(token).await.unwrap();
+            .to_string();
+        let account = app.account(&token).await.unwrap();
         let session = account.tracker.session.as_ref().unwrap();
         let (a, b) = tokio::join!(session.bearer(&http, None), session.bearer(&http, None));
         assert_eq!(a.unwrap(), "access2");
@@ -138,10 +290,9 @@ async fn pkce_callback_rotation_and_revocation() {
             URL_SAFE_NO_PAD.encode(Sha256::digest(log[0]["code_verifier"].as_str().unwrap()))
         );
         assert_eq!(log[1]["refresh_token"], "refresh1");
-        let _ = router(app.clone(), admin.clone(), base.into(), false)
-            .await
-            .unwrap();
-        let restored = app.account(token).await.unwrap();
+        drop(log);
+        init_app(&app, base, false).await;
+        let restored = app.account(&token).await.unwrap();
         assert_eq!(
             restored
                 .tracker
@@ -154,17 +305,672 @@ async fn pkce_callback_rotation_and_revocation() {
                 .refresh,
             "refresh2"
         );
-        assert_eq!(manage("revoke").await.unwrap().status(), 200);
-        assert!(app.account(token).await.is_err());
-        assert_eq!(
-            app.db
-                .lock()
+        let revoke = http
+            .post(format!("{site}/admin"))
+            .header("origin", base)
+            .header("cookie", &admin_cookie)
+            .form(&[("action", "revoke"), ("email", "nobody@example.org")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke.status(), 404);
+    }
+}
+
+#[tokio::test]
+async fn login_registration_policy_and_csrf() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, true).await;
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: true,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    assert_eq!(
+        http.get(format!("{site}/")).send().await.unwrap().status(),
+        303
+    );
+    assert_eq!(
+        http.post(format!("{site}/login"))
+            .form(&[("email", ADMIN_EMAIL), ("password", ADMIN_PASSWORD)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        login(&http, &site, base, ADMIN_EMAIL, "wrong password")
+            .await
+            .status(),
+        200
+    );
+    let missing = login(&http, &site, base, "nobody@example.org", "wrong password").await;
+    assert_eq!(missing.status(), 200);
+    assert!(
+        missing
+            .text()
+            .await
+            .unwrap()
+            .contains("El correo o la contraseña no son correctos.")
+    );
+    let short = http
+        .post(format!("{site}/register"))
+        .header("origin", base)
+        .form(&[
+            ("email", "new@example.org"),
+            ("password", "short"),
+            ("confirm", "short"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(short.status(), 200);
+    let created = http
+        .post(format!("{site}/register"))
+        .header("origin", base)
+        .form(&[
+            ("email", "New@Example.org"),
+            ("password", "another long password"),
+            ("confirm", "another long password"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 200);
+    let row: (String, Option<String>, bool) = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT email,password,verified FROM logins WHERE email='new@example.org'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row.0, "new@example.org");
+    assert!(!row.2);
+    let hash = row.1.unwrap();
+    assert!(hash.starts_with("$argon2") && !hash.contains("another long password"));
+    let duplicate = http
+        .post(format!("{site}/register"))
+        .header("origin", base)
+        .form(&[
+            ("email", "new@example.org"),
+            ("password", "yet another long password"),
+            ("confirm", "yet another long password"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 200);
+    assert_eq!(
+        duplicate
+            .text()
+            .await
+            .unwrap()
+            .matches("contraseña no son correctos")
+            .count(),
+        0
+    );
+    let ok = login(
+        &http,
+        &site,
+        base,
+        "new@example.org",
+        "another long password",
+    )
+    .await;
+    assert_eq!(ok.status(), 303);
+    let cookie = cookie_pair(&ok);
+    let full_cookie = ok.headers()["set-cookie"].to_str().unwrap();
+    assert!(
+        full_cookie.contains("HttpOnly")
+            && full_cookie.contains("SameSite=Lax")
+            && full_cookie.contains("Secure")
+    );
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email no verificado"));
+    assert!(!page.contains("Verificar email"));
+    let forgot = http
+        .post(format!("{site}/forgot"))
+        .header("origin", base)
+        .form(&[("email", "new@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        forgot
+            .text()
+            .await
+            .unwrap()
+            .contains("No hay correo configurado")
+    );
+    let logout = http
+        .post(format!("{site}/logout"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), 303);
+    assert_eq!(
+        http.get(format!("{site}/"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    // Repeated wrong passwords are throttled without revealing account existence.
+    let mut last = None;
+    for _ in 0..11 {
+        last = Some(
+            login(&http, &site, base, "new@example.org", "incorrect password")
                 .await
-                .query_row("SELECT count(*) FROM oauth", [], |r| r.get::<_, usize>(0))
+                .text()
+                .await
                 .unwrap(),
-            0
         );
     }
+    let text = last.unwrap();
+    assert!(text.contains("Demasiados intentos"));
+}
+
+#[tokio::test]
+async fn offline_invite_and_revocation_cleanup() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    let admin = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let admin_cookie = cookie_pair(&admin);
+    let invite = http
+        .post(format!("{site}/admin"))
+        .header("origin", base)
+        .header("cookie", &admin_cookie)
+        .form(&[("action", "invite"), ("email", "alice@example.org")])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let marker = format!("{base}/reset?token=");
+    let start = invite.find(&marker).unwrap();
+    let url = invite[start..]
+        .split('<')
+        .next()
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let token = url.split("token=").nth(1).unwrap();
+    let reset = http
+        .post(format!("{site}/reset"))
+        .header("origin", base)
+        .form(&[
+            ("token", token),
+            ("password", "alice password is long"),
+            ("confirm", "alice password is long"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset.status(), 200);
+    let alice = login(
+        &http,
+        &site,
+        base,
+        "alice@example.org",
+        "alice password is long",
+    )
+    .await;
+    assert_eq!(alice.status(), 303);
+    let alice_cookie = cookie_pair(&alice);
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &alice_cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email no verificado"));
+    let manifest: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT manifest FROM users JOIN logins USING(access) WHERE email='alice@example.org'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let tracker = Remote::new(Config {
+        service: Mdblist,
+        client_id: String::new(),
+        token: "fake".into(),
+        features: Features {
+            history: true,
+            progress: true,
+            favourites: true,
+            ratings: true,
+        },
+    })
+    .unwrap();
+    app.install(&manifest, tracker).await;
+    assert!(app.account(&manifest).await.is_ok());
+    let revoke = http
+        .post(format!("{site}/admin"))
+        .header("origin", base)
+        .header("cookie", &admin_cookie)
+        .form(&[("action", "revoke"), ("email", "alice@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoke.status(), 200);
+    assert_eq!(
+        app.account(&manifest).await.err(),
+        Some(StatusCode::NOT_FOUND)
+    );
+    assert_eq!(
+        login(
+            &http,
+            &site,
+            base,
+            "alice@example.org",
+            "alice password is long"
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        http.get(format!("{site}/"))
+            .header("cookie", &alice_cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    let db = app.db.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM logins WHERE email='alice@example.org'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sessions WHERE access NOT IN (SELECT access FROM logins)",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn smtp_signup_verify_reset_and_invite() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let (port, messages) = smtp_stub().await;
+    let base = "https://tracker.example";
+    init_app(&app, base, true).await;
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: Some(Arc::new(mail::Mailer::local(port))),
+        base: base.into(),
+        registration: true,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web.clone())).await;
+    let http = client();
+    let signup = http
+        .post(format!("{site}/register"))
+        .header("origin", base)
+        .form(&[("email", "mail@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signup.status(), 200);
+    let url = wait_link(&messages, base, "/reset?token=").await;
+    let token = url.split("token=").nth(1).unwrap();
+    let local_url = format!("{site}/reset?token={token}");
+    let form = http
+        .get(&local_url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(form.contains("Nueva contraseña"));
+    let reset = http
+        .post(format!("{site}/reset"))
+        .header("origin", base)
+        .form(&[
+            ("token", token),
+            ("password", "new password is long"),
+            ("confirm", "new password is long"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset.status(), 200);
+    assert!(
+        http.get(&local_url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("no es válido")
+    );
+    let ok = login(
+        &http,
+        &site,
+        base,
+        "mail@example.org",
+        "new password is long",
+    )
+    .await;
+    assert_eq!(ok.status(), 303);
+    let cookie = cookie_pair(&ok);
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email verificado"));
+    app.db
+        .lock()
+        .await
+        .execute("DELETE FROM attempts", [])
+        .unwrap();
+    let forgot = http
+        .post(format!("{site}/forgot"))
+        .header("origin", base)
+        .form(&[("email", "mail@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forgot.status(), 200);
+    // Wait for the reset email and use it to replace the password.
+    let reset_url = wait_link(&messages, base, "/reset?token=").await;
+    assert_ne!(reset_url, url);
+    let reset_token = reset_url.split("token=").nth(1).unwrap();
+    let changed = http
+        .post(format!("{site}/reset"))
+        .header("origin", base)
+        .form(&[
+            ("token", reset_token),
+            ("password", "changed password is long"),
+            ("confirm", "changed password is long"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), 200);
+    assert_eq!(
+        login(
+            &http,
+            &site,
+            base,
+            "mail@example.org",
+            "new password is long"
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        http.get(format!("{site}/"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    assert_eq!(
+        login(
+            &http,
+            &site,
+            base,
+            "mail@example.org",
+            "changed password is long"
+        )
+        .await
+        .status(),
+        303
+    );
+    // Admin can invite a new user; the emailed link sets a password and verifies it.
+    let admin = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let admin_cookie = cookie_pair(&admin);
+    app.db
+        .lock()
+        .await
+        .execute("DELETE FROM attempts", [])
+        .unwrap();
+    let invite = http
+        .post(format!("{site}/admin"))
+        .header("origin", base)
+        .header("cookie", &admin_cookie)
+        .form(&[("action", "invite"), ("email", "invitee@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invite.status(), 200);
+    let invite_url = wait_link(&messages, base, "/reset?token=").await;
+    let invite_token = invite_url.split("token=").nth(1).unwrap();
+    let accepted = http
+        .post(format!("{site}/reset"))
+        .header("origin", base)
+        .form(&[
+            ("token", invite_token),
+            ("password", "invited password is long"),
+            ("confirm", "invited password is long"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), 200);
+    let invited = login(
+        &http,
+        &site,
+        base,
+        "invitee@example.org",
+        "invited password is long",
+    )
+    .await;
+    assert_eq!(invited.status(), 303);
+    let invited_cookie = cookie_pair(&invited);
+    let invited_page = http
+        .get(format!("{site}/"))
+        .header("cookie", &invited_cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(invited_page.contains("Email verificado"));
+    // Non-admin cannot manage users.
+    let denied = http
+        .post(format!("{site}/admin"))
+        .header("origin", base)
+        .header("cookie", &invited_cookie)
+        .form(&[("action", "revoke"), ("email", "mail@example.org")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), 403);
+}
+
+#[tokio::test]
+async fn unverified_user_can_verify_once_smtp_is_configured() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, true).await;
+    let no_mail = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: true,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(no_mail)).await;
+    let http = client();
+    let register = http
+        .post(format!("{site}/register"))
+        .header("origin", base)
+        .form(&[
+            ("email", "pending@example.org"),
+            ("password", "pending password is long"),
+            ("confirm", "pending password is long"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(register.status(), 200);
+    let ok = login(
+        &http,
+        &site,
+        base,
+        "pending@example.org",
+        "pending password is long",
+    )
+    .await;
+    let cookie = cookie_pair(&ok);
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email no verificado") && !page.contains("Verificar email"));
+    let (port, messages) = smtp_stub().await;
+    let with_mail = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: Some(Arc::new(mail::Mailer::local(port))),
+        base: base.into(),
+        registration: true,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(with_mail)).await;
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email no verificado") && page.contains("Verificar email"));
+    let verify = http
+        .post(format!("{site}/verify"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(verify.status(), 200);
+    let verify_url = wait_link(&messages, base, "/reset?token=").await;
+    let token = verify_url.split("token=").nth(1).unwrap();
+    let local_verify = format!("{site}/reset?token={token}");
+    let form = http
+        .get(&local_verify)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(form.contains("Verificar mi correo"));
+    let done = http
+        .post(format!("{site}/reset"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&[("token", token)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(done.status(), 303);
+    let page = http
+        .get(format!("{site}/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Email verificado") && !page.contains("Verificar email"));
+    assert_eq!(
+        http.post(format!("{site}/reset"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(&[("token", token)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
 }
 
 #[tokio::test]

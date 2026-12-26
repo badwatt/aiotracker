@@ -4,11 +4,13 @@ Linux amd64, Podman 6.2.1 (comando `docker`), Rust 1.100.1, compilación release
 
 | Medida | Resultado local |
 |---|---:|
-| Imagen sin comprimir | 8 615 173 bytes |
-| RSS del proceso tras leer el manifest | 6 832 KiB |
-| CPU acumulada al iniciar / cinco segundos después | 5,750 ms / 5,750 ms |
+| Imagen sin comprimir | 9 245 445 bytes |
+| RSS del proceso tras leer el manifest | 7 044 KiB |
+| CPU acumulada al iniciar / cinco segundos después | 6,232 ms / 6,232 ms |
 
-No se observó incremento de CPU durante esos cinco segundos. El promedio desde el arranque bajó de 0,52 % a 0,09 %. RSS incluye bibliotecas y páginas compartidas; no equivale a la memoria atribuida al contenedor. No extrapolar a una sincronización grande: el proceso mantiene el snapshot en memoria y Simkl conserva una copia entre consultas.
+No se observó incremento de CPU durante esos cinco segundos. El promedio desde el arranque bajó de 0,56 % a 0,10 %. RSS incluye bibliotecas y páginas compartidas; no equivale a la memoria atribuida al contenedor. No extrapolar a una sincronización grande: el proceso mantiene el snapshot en memoria y Simkl conserva una copia entre consultas.
+
+En la UI, un login correcto con Argon2id elevó el RSS a unos 27 MiB (memoria del contenedor ~21 MiB) porque Argon2 reserva 19 MiB por verificación; hay como máximo dos verificaciones simultáneas.
 
 ```sh
 docker build -t localhost/aiotracker:local .

@@ -15,6 +15,8 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 askama = { version = "0.14", default-features = false, features = ["derive", "std"] }
 getrandom = "0.3"
 base64 = "0.22"
+argon2 = "0.5"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 
 [profile.release]
 lto = "thin"

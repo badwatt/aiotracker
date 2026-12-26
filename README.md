@@ -55,7 +55,7 @@ Registra una aplicación en cada proveedor que quieras utilizar. No compartas se
 
 **En ambos modos**, cuando se conoce el vencimiento, la primera petición a menos de 60 segundos de caducar renueva el token. Un 401 permite un único reintento. No hay un proceso periódico. La rotación se guarda en SQLite, no se reescribe `.env`. Conserva el volumen y no modifiques los valores iniciales en cada arranque: una nueva pareja de tokens se interpreta como una conexión distinta. No compartas un refresh token entre instancias. Si se revoca o caduca el permiso, vuelve a autorizar. Para retirar permisos definitivamente revoca también la aplicación en el servicio externo.
 
-## UI opcional y usuarios
+## UI opcional, login y usuarios
 
 En lugar de la configuración headless, establece estas variables y vuelve a ejecutar `docker compose up -d`:
 
@@ -63,12 +63,27 @@ En lugar de la configuración headless, establece estas variables y vuelve a eje
 WEB_UI_ENABLED=true
 REGISTRATION_ENABLED=false
 PUBLIC_URL=https://tracker.example.org
-ADMIN_TOKEN=
+ADMIN_EMAIL=admin@example.org
+ADMIN_PASSWORD=una contraseña larga y única
+# Opcional: verificación de correo y recuperación de contraseña
+SMTP_HOST=smtp.example.org
+SMTP_PORT=587
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_FROM=tracker@example.org
 ```
 
-Genera `ADMIN_TOKEN` con `openssl rand -hex 32`. Abre la raíz de `PUBLIC_URL`. En **Administrar usuarios**, crea una cuenta, incluso para ti. Entrega la clave personal por un canal privado: se muestra una sola vez. Los proveedores con `CLIENT_ID` aparecen en **Conectar con OAuth**. Cada usuario introduce su clave personal, selecciona servicio y opciones, continúa en el proveedor y concede el permiso en el mismo navegador en menos de diez minutos. La vuelta muestra su URL privada. También puede configurar un token manualmente. Guardar sustituye la configuración y conserva la URL. Para revocar el acceso elimina el usuario. En este modo no se cargan los perfiles headless del entorno.
+La primera vez se crea la cuenta de administrador con `ADMIN_EMAIL` y `ADMIN_PASSWORD` (15–128 caracteres). Después `ADMIN_PASSWORD` no se usa; para cambiarla usa el enlace de recuperación cuando SMTP esté configurado (sin SMTP no hay recuperación por correo). `PUBLIC_URL` debe ser HTTPS en la raíz de un dominio (HTTP solo en localhost). Abre esa URL e inicia sesión con correo y contraseña. La contraseña se almacena con Argon2id y nunca en claro. La sesión usa una cookie `HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS, se renueva al iniciar sesión y caduca a los 7 días; cerrar sesión o cambiar la contraseña la revoca. Todas las operaciones POST validan el encabezado `Origin` y se aplican límites de intentos y cabeceras de seguridad (CSP, HSTS en HTTPS, `X-Frame-Options`, `Referrer-Policy` y `Permissions-Policy`).
 
-Solo `REGISTRATION_ENABLED=true` permite altas públicas. OAuth requiere `PUBLIC_URL` en la raíz de un dominio HTTPS (HTTP solo en localhost), el encabezado `Origin` original y una cookie temporal `HttpOnly`, `SameSite=Lax`, `Secure` en HTTPS. Verifica el estado de un solo uso y PKCE S256. El administrador autoriza cada operación con su clave. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente antes de abrir el registro. Las credenciales de proveedor y el token del manifest de la UI se guardan en SQLite sin cifrado de aplicación: restringe el volumen y sus copias de seguridad.
+### Registro, invitaciones y recuperación
+
+- Con `REGISTRATION_ENABLED=false` no existe la ruta de alta; el administrador puede invitar usuarios desde **Administrar usuarios**, indicando un correo. El enlace de invitación caduca en 20 minutos y permite crear la contraseña; si hay SMTP se envía por correo y la cuenta queda verificada, si no hay SMTP el administrador recibe el enlace privado para entregarlo y la cuenta queda sin verificar.
+- Con `REGISTRATION_ENABLED=true` y SMTP configurado, cualquiera puede crear cuenta desde **Crear cuenta**: se envía un enlace de verificación y la cuenta se crea al elegir contraseña. Sin SMTP configurado, el alta pide correo y contraseña directamente y crea una cuenta con el correo sin verificar; no hay verificación posible hasta configurar SMTP.
+- **He olvidado la contraseña** envía un enlace de 20 minutos únicamente a cuentas verificadas cuando hay SMTP. Sin SMTP muestra que el envío de correo no está configurado. Un usuario con correo sin verificar puede iniciar sesión si tiene contraseña; en su perfil aparece la insignia **Email no verificado** y, si ya hay SMTP, un aviso con el botón **Verificar email**. Al abrir el enlace desde la misma sesión, el correo pasa a **Email verificado** y desde ese momento puede usar la recuperación. Los enlaces son de un solo uso, se guardan como hash y los cambios de contraseña invalidan las sesiones existentes. El restablecimiento no revela si un correo existe.
+
+### Conectar proveedores desde la UI
+
+Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env`; nunca se introducen en la web. Los proveedores con `CLIENT_ID` aparecen como botones **Conectar Trakt**, **Conectar WeTrakr**, **Conectar Simkl** o **Conectar MDBList**. El usuario inicia sesión, elige las opciones de sincronización y pulsa el botón: se abre la web del proveedor para autorizar y, al volver al callback, la conexión queda guardada y se muestra su URL privada de AIOStreams. No hay formulario de API keys en la interfaz. La conexión usa PKCE S256 y un `state` de un solo uso ligado a la sesión del navegador; el callback exige una sesión iniciada. Reconectar sustituye la configuración anterior y conserva la URL del manifest. Para revocar el acceso, elimina el usuario en **Administrar usuarios**: se borran su sesión, sus tokens OAuth y su manifest. En este modo no se cargan los perfiles headless del entorno. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente al abrir el registro o antes de exponer los endpoints de login. Las credenciales de proveedor, los tokens OAuth y los tokens de sesión/enlace se guardan en SQLite sin cifrado de aplicación (los tokens de sesión y enlace se guardan como hash): restringe el volumen y sus copias de seguridad. Si cambias de proveedor o funciones, actualiza el manifest en AIOStreams.
 
 ## Añadir directamente en AIOStreams
 
@@ -91,7 +106,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --lib -- --nocapture  # imprime cuatro respuestas sintéticas
 ```
 
-Pruebas locales: autorización y renovación OAuth simuladas para los cuatro servicios, rechazo de cookies incorrectas y callbacks reutilizados, rotación concurrente, recuperación desde SQLite, reintento tras 401, servidores HTTP simulados para los cuatro proveedores (incluido un 429), rutas HTTP del addon, SQLite, permisos y ejecución headless. Las cuatro respuestas sintéticas pasaron `PlaybackStateSchema` de [AIOStreams 02fe7e4](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/core/src/watch-state/handoff/pull.ts#L44-L102). El [servidor de la app](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/server/src/routes/jellyfin/web.ts#L171-L206) separa los contadores de historial de las sesiones activas. Referencia funcional: [Nuvio TV y su integración de Trakt](https://github.com/NuvioMedia/NuvioTV/blob/6e98d46d8eb6b6ab3b857574a066866f67b7d6d4/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt). [Mediciones del contenedor](BENCHMARK.md).
+Pruebas locales: login por correo y contraseña (Argon2id, política de contraseña, límites de intentos, CSRF, cookies HttpOnly/SameSite/Secure y cabeceras de seguridad), alta directa sin SMTP con insignia de correo sin verificar, alta/verificación/recuperación mediante un servidor SMTP simulado, invitaciones y revocación, autorización y renovación OAuth simuladas para los cuatro servicios, rechazo de cookies incorrectas y callbacks reutilizados, rotación concurrente, recuperación desde SQLite, reintento tras 401, servidores HTTP simulados para los cuatro proveedores (incluido un 429), rutas HTTP del addon, SQLite, permisos y ejecución headless. Las cuatro respuestas sintéticas pasaron `PlaybackStateSchema` de [AIOStreams 02fe7e4](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/core/src/watch-state/handoff/pull.ts#L44-L102). El [servidor de la app](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/server/src/routes/jellyfin/web.ts#L171-L206) separa los contadores de historial de las sesiones activas. Referencia funcional: [Nuvio TV y su integración de Trakt](https://github.com/NuvioMedia/NuvioTV/blob/6e98d46d8eb6b6ab3b857574a066866f67b7d6d4/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt). [Mediciones del contenedor](BENCHMARK.md).
 
 ### Prueba de importación nativa sin credenciales
 

@@ -1,4 +1,7 @@
+mod auth;
+mod mail;
 use super::*;
+use axum::response::Redirect;
 #[cfg(test)]
 mod tests;
 use crate::oauth::{ClientInfo, Grant, Session, Tokens};
@@ -22,76 +25,58 @@ use rusqlite::OptionalExtension;
 struct Web {
     app: Arc<App<Remote>>,
     admin: String,
+    mail: Option<Arc<mail::Mailer>>,
     base: String,
     registration: bool,
     pending: Mutex<HashMap<String, Pending>>,
     http: reqwest::Client,
     clients: HashMap<String, ClientInfo>,
 }
+
 #[derive(Template, Default)]
 #[template(path = "index.html")]
 struct Page {
+    view: &'static str,
     registration: bool,
     message: String,
-    secret: String,
+    token: String,
+    email: String,
     manifest: String,
+    connected: String,
+    providers: Vec<(String, String, bool, bool)>,
     users: Vec<String>,
-    authorization: String,
-    providers: Vec<String>,
+    legacy: Vec<String>,
+    admin: bool,
+    settings: Option<Features>,
+    smtp: bool,
+    verified: bool,
+    fav: bool,
+    hist: bool,
+    prog: bool,
+    rate: bool,
 }
 impl Page {
-    fn html(self) -> Result<Html<String>> {
-        self.render().map(Html).map_err(|_| INTERNAL)
+    fn html(self) -> Result<Response> {
+        Ok(Html(self.render().map_err(|_| INTERNAL)?).into_response())
     }
 }
 impl Web {
-    fn page(&self) -> Page {
+    fn page(&self, view: &'static str) -> Page {
         Page {
+            view,
             registration: self.registration,
-            providers: {
-                let mut names = self.clients.keys().cloned().collect::<Vec<_>>();
-                names.sort();
-                names
-            },
+            smtp: self.mail.is_some(),
+            fav: true,
+            hist: true,
+            prog: true,
+            rate: true,
             ..Default::default()
         }
     }
-    fn admin(&self, key: &str) -> Result<()> {
-        if digest(key) == self.admin {
-            Ok(())
-        } else {
-            Err(StatusCode::FORBIDDEN)
-        }
-    }
-    async fn create(&self, name: &str) -> Result<Html<String>> {
-        if name.is_empty()
-            || name.len() > 40
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err(BAD);
-        }
-        let key = random()?;
-        let rows = self
-            .app
-            .db
-            .lock()
-            .await
-            .execute(
-                "INSERT OR IGNORE INTO users(name,access,manifest) VALUES(?,?,?)",
-                params![name, digest(&key), random()?],
-            )
-            .map_err(|_| INTERNAL)?;
-        if rows == 0 {
-            return Err(StatusCode::CONFLICT);
-        }
+    fn notice(&self, view: &'static str, message: &str) -> Result<Response> {
         Page {
-            message: format!(
-                "Cuenta de {name} creada. Guarda la clave personal ahora; no se volverá a mostrar."
-            ),
-            secret: key,
-            ..self.page()
+            message: message.into(),
+            ..self.page(view)
         }
         .html()
     }
@@ -103,13 +88,12 @@ fn random() -> Result<String> {
 }
 pub async fn router(
     app: Arc<App<Remote>>,
-    admin: String,
+    email: String,
+    initial: String,
     base: String,
     registration: bool,
 ) -> std::result::Result<Router, Box<dyn std::error::Error>> {
-    if admin.len() < 32 {
-        return Err("ADMIN_TOKEN must be at least 32 characters".into());
-    }
+    let mail = mail::Mailer::from_env()?.map(Arc::new);
     let url = reqwest::Url::parse(&base)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.query().is_some()
@@ -121,7 +105,7 @@ pub async fn router(
     {
         return Err("invalid PUBLIC_URL".into());
     }
-    let base = base.trim_end_matches('/').to_string();
+    let base = url.origin().ascii_serialization();
     let mut clients = HashMap::new();
     for service in [
         provider::Service::Trakt,
@@ -141,11 +125,10 @@ pub async fn router(
             );
         }
     }
-    if !clients.is_empty()
-        && url.scheme() != "https"
+    if url.scheme() != "https"
         && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
     {
-        return Err("OAuth requires an HTTPS PUBLIC_URL except on localhost".into());
+        return Err("Web login requires an HTTPS PUBLIC_URL except on localhost".into());
     }
     let saved = {
         let db = app.db.lock().await;
@@ -161,6 +144,7 @@ pub async fn router(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let admin = auth::init(&app, &email, initial).await?;
     for (token, json, data) in saved {
         let cfg: Config = serde_json::from_str(&json)?;
         let mut tracker = Remote::new(cfg.clone())?;
@@ -181,7 +165,8 @@ pub async fn router(
     }
     let web = Arc::new(Web {
         app: app.clone(),
-        admin: digest(&admin),
+        admin,
+        mail,
         base,
         clients,
         pending: Mutex::new(HashMap::new()),
@@ -193,90 +178,196 @@ pub async fn router(
     });
     Ok(routes(web))
 }
+
 fn routes(web: Arc<Web>) -> Router {
     let app = web.app.clone();
     let mut routes = Router::new()
         .route("/", get(home))
+        .route("/login", get(login_page).post(auth::login))
+        .route("/logout", post(auth::logout))
+        .route("/verify", post(auth::verify))
+        .route("/forgot", get(forgot_page).post(auth::forgot))
+        .route("/reset", get(auth::reset_form).post(auth::reset))
         .route("/admin", post(manage))
-        .route("/configure", post(configure))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));
     if web.registration {
-        routes = routes.route("/register", post(register))
+        routes = routes.route("/register", get(register_page).post(auth::register));
     }
-    routes.with_state(web).layer(DefaultBodyLimit::max(16384)).layer(middleware::map_response(|mut res:axum::response::Response|async move{
+    let origin = web.base.clone();
+    let secure = web.base.starts_with("https://");
+    routes.with_state(web).layer(DefaultBodyLimit::max(16384))
+    .layer(middleware::from_fn(move|req:axum::extract::Request,next:middleware::Next|{
+        let valid=req.method()!=axum::http::Method::POST || req.headers().get(header::ORIGIN).and_then(|v|v.to_str().ok())==Some(origin.as_str());
+        async move{if valid {next.run(req).await}else{StatusCode::FORBIDDEN.into_response()}}
+    }))
+    .layer(middleware::map_response(move |mut res:Response|async move{
         for (key,value) in [
           (header::CACHE_CONTROL,"no-store"),
           (header::REFERRER_POLICY,"no-referrer"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" )
+          (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
+          (header::X_FRAME_OPTIONS,"DENY"),
+          (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
+        if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
     })).merge(app.router())
 }
-async fn home(State(w): State<Arc<Web>>) -> Result<Html<String>> {
-    w.page().html()
+async fn login_page(State(w): State<Arc<Web>>) -> Result<Response> {
+    w.page("login").html()
 }
-#[derive(Deserialize)]
-struct Name {
-    name: String,
+async fn forgot_page(State(w): State<Arc<Web>>) -> Result<Response> {
+    w.page("forgot").html()
 }
-async fn register(State(w): State<Arc<Web>>, Form(form): Form<Name>) -> Result<Html<String>> {
-    w.create(&form.name).await
+async fn register_page(State(w): State<Arc<Web>>) -> Result<Response> {
+    w.page("register").html()
 }
-#[derive(Deserialize)]
-struct Admin {
-    key: String,
-    action: String,
-    #[serde(default)]
-    name: String,
+async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
+    let user = match w.user(&h).await {
+        Ok(u) => u,
+        Err(StatusCode::UNAUTHORIZED) => return Ok(Redirect::to("/login").into_response()),
+        Err(e) => return Err(e),
+    };
+    dashboard(&w, user, "").await
 }
-async fn manage(State(w): State<Arc<Web>>, Form(f): Form<Admin>) -> Result<Html<String>> {
-    w.admin(&f.key)?;
-    let mut page = w.page();
-    match f.action.as_str() {
-        "create" => return w.create(&f.name).await,
-        "revoke" => {
-            let mut accounts = w.app.accounts.write().await;
-            let token: String = w
-                .app
-                .db
-                .lock()
-                .await
-                .query_row(
-                    "DELETE FROM users WHERE name=? RETURNING manifest",
-                    [&f.name],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|_| INTERNAL)?
-                .ok_or(StatusCode::NOT_FOUND)?;
-            accounts.remove(&digest(&token));
-            page.message = format!("Cuenta de {} eliminada y acceso revocado.", f.name);
+async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
+    let mut page = w.page("dashboard");
+    page.admin = user.email == w.admin;
+    page.email = user.email;
+    page.verified = user.verified;
+    page.message = message.into();
+    let db = w.app.db.lock().await;
+    let (manifest, data): (String, Option<String>) = db
+        .query_row(
+            "SELECT manifest,config FROM users WHERE access=?",
+            [user.access],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| INTERNAL)?;
+    if let Some(data) = data {
+        let cfg: Config = serde_json::from_str(&data).map_err(|_| INTERNAL)?;
+        page.connected = cfg.service.key().into();
+        page.manifest = format!("{}/{manifest}/manifest.json", w.base);
+        page.settings = Some(cfg.features);
+        page.fav = cfg.features.favourites;
+        page.hist = cfg.features.history;
+        page.prog = cfg.features.progress;
+        page.rate = cfg.features.ratings;
+    }
+    for (key, name) in [
+        ("trakt", "Trakt"),
+        ("wetrakr", "WeTrakr"),
+        ("simkl", "Simkl"),
+        ("mdblist", "MDBList"),
+    ] {
+        page.providers.push((
+            key.into(),
+            name.into(),
+            w.clients.contains_key(key),
+            page.connected == key,
+        ));
+    }
+    if page.admin {
+        let mut stmt=db.prepare("SELECT name,email FROM users LEFT JOIN logins USING(access) WHERE admin IS NULL OR admin=0 ORDER BY name").map_err(|_|INTERNAL)?;
+        for row in stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|_| INTERNAL)?
+        {
+            let (name, email) = row.map_err(|_| INTERNAL)?;
+            if let Some(email) = email {
+                page.users.push(email)
+            } else {
+                page.legacy.push(name)
+            }
         }
-        "list" => {
-            let db = w.app.db.lock().await;
-            let mut stmt = db
-                .prepare("SELECT name FROM users ORDER BY name")
-                .map_err(|_| INTERNAL)?;
-            page.users = stmt
-                .query_map([], |r| r.get(0))
-                .map_err(|_| INTERNAL)?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(|_| INTERNAL)?;
-            page.message = format!("Cuentas: {}", page.users.len());
-        }
-        _ => return Err(BAD),
     }
     page.html()
 }
 #[derive(Deserialize)]
+struct Admin {
+    action: String,
+    email: String,
+    #[serde(default)]
+    legacy: String,
+}
+async fn manage(State(w): State<Arc<Web>>, h: HeaderMap, Form(f): Form<Admin>) -> Result<Response> {
+    let user = w.user(&h).await?;
+    if user.email != w.admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let email = auth::normalize(&f.email)?;
+    if email == w.admin {
+        return Err(BAD);
+    }
+    let message = match f.action.as_str() {
+        "invite" => {
+            let mut exists = false;
+            {
+                let mut db = w.app.db.lock().await;
+                let tx = db.transaction().map_err(|_| INTERNAL)?;
+                let existing: Option<(String, Option<String>, i64)> = tx
+                    .query_row(
+                        "SELECT access,password,admin FROM logins WHERE email=?",
+                        [&email],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|_| INTERNAL)?;
+                if let Some((_, password, admin)) = existing {
+                    if admin != 0 || password.is_some() {
+                        exists = true;
+                    }
+                } else {
+                    let access = if f.legacy.is_empty() {
+                        let access = random()?;
+                        tx.execute(
+                            "INSERT INTO users(name,access,manifest) VALUES(?,?,?)",
+                            params![email, access, random()?],
+                        )
+                        .map_err(|_| StatusCode::CONFLICT)?;
+                        access
+                    } else {
+                        tx.query_row("SELECT access FROM users WHERE name=? AND access NOT IN (SELECT access FROM logins)",[&f.legacy],|r|r.get(0)).optional().map_err(|_|INTERNAL)?.ok_or(BAD)?
+                    };
+                    tx.execute(
+                        "INSERT INTO logins(email,access) VALUES(?,?)",
+                        params![email, access],
+                    )
+                    .map_err(|_| StatusCode::CONFLICT)?;
+                }
+                tx.commit().map_err(|_| INTERNAL)?;
+            }
+            if exists {
+                return dashboard(&w, user, "Ese correo ya tiene una cuenta.").await;
+            }
+            if w.mail.is_none() {
+                let link = w.link(&email, "offline").await?;
+                return dashboard(
+                    &w,
+                    user,
+                    &format!("Entrega este enlace privado en menos de 20 minutos: {link}"),
+                )
+                .await;
+            }
+            w.issue(&email, "invite").await?;
+            "Invitación en curso. El enlace caduca en 20 minutos."
+        }
+        "revoke" => {
+            let mut accounts = w.app.accounts.write().await;
+            let token:String=w.app.db.lock().await.query_row("DELETE FROM users WHERE access=(SELECT access FROM logins WHERE email=? AND admin=0) RETURNING manifest",[email],|r|r.get(0)).optional().map_err(|_|INTERNAL)?.ok_or(StatusCode::NOT_FOUND)?;
+            accounts.remove(&digest(&token));
+            "Cuenta y acceso eliminados."
+        }
+        _ => return Err(BAD),
+    };
+    dashboard(&w, user, message).await
+}
+#[derive(Deserialize)]
 struct Settings {
-    key: String,
     service: String,
-    #[serde(default)]
-    client_id: String,
-    #[serde(default)]
-    token: String,
     history: Option<String>,
     progress: Option<String>,
     favourites: Option<String>,
@@ -287,29 +378,9 @@ async fn start(
     headers: HeaderMap,
     Form(f): Form<Settings>,
 ) -> Result<Response> {
-    let origin = reqwest::Url::parse(&w.base)
-        .map_err(|_| INTERNAL)?
-        .origin()
-        .ascii_serialization();
-    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(origin.as_str()) {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let user = w.user(&headers).await?;
+    let access = user.access.clone();
     let info = w.clients.get(&f.service).ok_or(BAD)?.clone();
-    let access = digest(&f.key);
-    let exists: bool = w
-        .app
-        .db
-        .lock()
-        .await
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM users WHERE access=?)",
-            [&access],
-            |r| r.get(0),
-        )
-        .map_err(|_| INTERNAL)?;
-    if !exists {
-        return Err(StatusCode::FORBIDDEN);
-    }
     let features = Features {
         history: f.history.is_some(),
         progress: f.progress.is_some(),
@@ -317,11 +388,16 @@ async fn start(
         ratings: f.ratings.is_some(),
     };
     if features.events().is_empty() {
-        return Err(BAD);
+        return dashboard(
+            &w,
+            user,
+            "Selecciona al menos una opción de sincronización.",
+        )
+        .await;
     }
     let state = random()?;
     let verifier = random()?;
-    let browser = random()?;
+
     let authorization = info.authorization(&state, &verifier)?;
     let mut pending = w.pending.lock().await;
     pending.retain(|_, p| p.created.elapsed().as_secs() < 600 && p.access != access);
@@ -332,24 +408,12 @@ async fn start(
             info,
             features,
             verifier,
-            browser: digest(&browser),
+            browser: user.session,
             created: Instant::now(),
         },
     );
-    let secure = if w.base.starts_with("https://") {
-        "; Secure"
-    } else {
-        ""
-    };
-    let cookie = format!(
-        "aio_oauth={browser}; Path=/oauth/callback/; HttpOnly; SameSite=Lax; Max-Age=600{secure}"
-    );
-    let html = Page {
-        authorization,
-        ..w.page()
-    }
-    .html()?;
-    Ok(([(header::SET_COOKIE, cookie)], html).into_response())
+
+    Ok(Redirect::to(&authorization).into_response())
 }
 #[derive(Deserialize)]
 struct Callback {
@@ -362,18 +426,12 @@ async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Result<Response> {
-    let cookie = headers
-        .get(header::COOKIE)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| {
-            s.split(';')
-                .find_map(|s| s.trim().strip_prefix("aio_oauth="))
-        })
-        .ok_or(StatusCode::FORBIDDEN)?;
+    let user = w.user(&headers).await?;
     let pending = {
         let mut entries = w.pending.lock().await;
         let p = entries.get(&q.state).ok_or(BAD)?;
-        if p.browser != digest(cookie)
+        if p.browser != user.session
+            || p.access != user.access
             || p.info.service.key() != service
             || p.created.elapsed().as_secs() >= 600
         {
@@ -381,61 +439,51 @@ async fn callback(
         }
         entries.remove(&q.state).ok_or(BAD)?
     };
+
     let Some(code) = q.code.filter(|s| !s.is_empty()) else {
-        return Ok(Page {
-            message: "Autorización cancelada. No se modificó la cuenta.".into(),
-            ..w.page()
-        }
-        .html()?
-        .into_response());
+        return dashboard(
+            &w,
+            user,
+            "Autorización cancelada. Tu cuenta no ha cambiado.",
+        )
+        .await;
     };
-    let tokens = pending
+    let Ok(tokens) = pending
         .info
         .exchange(&w.http, Grant::Code(&code, &pending.verifier))
-        .await?;
+        .await
+    else {
+        return dashboard(
+            &w,
+            user,
+            "No se pudo completar la autorización. Vuelve a conectar el servicio.",
+        )
+        .await;
+    };
     let cfg = Config {
         service: pending.info.service,
         client_id: pending.info.id.clone(),
         features: pending.features,
         token: random()?,
     };
-    let html = save(&w, pending.access, cfg, Some((pending.info, tokens))).await?;
-    Ok((
-        [(
-            header::SET_COOKIE,
-            "aio_oauth=; Path=/oauth/callback/; HttpOnly; SameSite=Lax; Max-Age=0",
-        )],
-        html,
-    )
-        .into_response())
-}
-async fn configure(State(w): State<Arc<Web>>, Form(f): Form<Settings>) -> Result<Html<String>> {
-    let cfg = Config {
-        service: f.service.parse().map_err(|_| BAD)?,
-        token: f.token,
-        client_id: f.client_id,
-        features: Features {
-            history: f.history.is_some(),
-            progress: f.progress.is_some(),
-            favourites: f.favourites.is_some(),
-            ratings: f.ratings.is_some(),
-        },
-    };
-    save(&w, digest(&f.key), cfg, None).await
+    save(&w, user, cfg, pending.info, tokens).await?;
+    Ok(Redirect::to("/").into_response())
 }
 async fn save(
     w: &Web,
-    access: String,
+    user: auth::User,
     cfg: Config,
-    auth: Option<(ClientInfo, Tokens)>,
-) -> Result<Html<String>> {
+    info: ClientInfo,
+    tokens: Tokens,
+) -> Result<()> {
+    let access = user.access.clone();
     let mut accounts = w.app.accounts.write().await;
     let mut connection = w.app.db.lock().await;
     let db = connection.transaction().map_err(|_| INTERNAL)?;
     let token: String = db
         .query_row(
-            "SELECT manifest FROM users WHERE access=?",
-            [&access],
+            "SELECT manifest FROM users JOIN sessions USING(access) WHERE access=? AND id=? AND expires>unixepoch()",
+            params![access,user.session],
             |r| r.get(0),
         )
         .optional()
@@ -446,7 +494,7 @@ async fn save(
     let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
     db.execute("DELETE FROM oauth WHERE owner=?", [&access])
         .map_err(|_| INTERNAL)?;
-    if let Some((info, tokens)) = auth {
+    {
         db.execute(
             "INSERT INTO oauth(binding,owner,tokens) VALUES(?,?,?)",
             params![
@@ -476,5 +524,6 @@ async fn save(
             write_lock: Mutex::new(()),
         }),
     );
-    Page{message:"Configuración guardada. Añade esta URL privada a AIOStreams. Las credenciales se comprueban al sincronizar.".into(),manifest:format!("{}/{token}/manifest.json",w.base),..w.page()}.html()
+
+    Ok(())
 }
