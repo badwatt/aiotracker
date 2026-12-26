@@ -136,7 +136,17 @@ impl Remote {
         }
     }
     async fn write(&self, path: &str, body: Value) -> Result<()> {
-        let res = self.execute(self.request(path, Some(&body))).await?;
+        let res = self
+            .execute(self.request(path, Some(&body)))
+            .await
+            .inspect_err(|status| {
+                eprintln!(
+                    "provider {} write {} failed: {}",
+                    self.name(),
+                    path,
+                    status.as_u16()
+                );
+            })?;
         let bytes = res.bytes().await.map_err(|_| UP)?;
         if !bytes.is_empty() {
             let v: Value = serde_json::from_slice(&bytes).map_err(|_| UP)?;
@@ -144,8 +154,30 @@ impl Remote {
                 .iter()
                 .any(|k| has_errors(&v[k]))
             {
+                let summary: String = v.to_string().chars().take(300).collect();
+                eprintln!(
+                    "provider {} write {} rejected: {}",
+                    self.name(),
+                    path,
+                    summary
+                );
                 return Err(UP);
             }
+            if path.ends_with("/remove") {
+                let summary: String = v.to_string().chars().take(300).collect();
+                eprintln!(
+                    "provider {} write {} response: {}",
+                    self.name(),
+                    path,
+                    summary
+                );
+            }
+        } else if path.ends_with("/remove") {
+            eprintln!(
+                "provider {} write {} returned empty body",
+                self.name(),
+                path
+            );
         }
         Ok(())
     }

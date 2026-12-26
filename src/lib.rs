@@ -232,9 +232,26 @@ async fn push<T: Tracker>(
         )
         .map_err(|_| INTERNAL)?;
     if !seen {
-        tokio::time::timeout(Duration::from_secs(13), tracker.send(&kind, &e))
-            .await
-            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??;
+        match tokio::time::timeout(Duration::from_secs(13), tracker.send(&kind, &e)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(status)) => {
+                eprintln!(
+                    "watch_state push {}/{} failed: {}",
+                    tracker.name(),
+                    e.event,
+                    status.as_u16()
+                );
+                return Err(status);
+            }
+            Err(_) => {
+                eprintln!(
+                    "watch_state push {}/{} failed: timeout",
+                    tracker.name(),
+                    e.event
+                );
+                return Err(StatusCode::GATEWAY_TIMEOUT);
+            }
+        }
         let db = app.db.lock().await;
         db.execute(
             "INSERT INTO delivered(account,event) VALUES(?,?)",
