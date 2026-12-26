@@ -19,8 +19,21 @@ fn now() -> u64 {
 }
 
 impl Service {
+    fn builtin_client_id(self) -> &'static str {
+        match self {
+            Trakt => option_env!("TRAKT_CLIENT_ID").unwrap_or(""),
+            Wetrakr => option_env!("WETRAKR_CLIENT_ID").unwrap_or(""),
+            Simkl => option_env!("SIMKL_CLIENT_ID").unwrap_or(""),
+            Mdblist => option_env!("MDBLIST_CLIENT_ID").unwrap_or(""),
+        }
+    }
     pub(crate) fn env(self, suffix: &str) -> String {
-        std::env::var(format!("{}_{}", self.key().to_uppercase(), suffix)).unwrap_or_default()
+        let value =
+            std::env::var(format!("{}_{}", self.key().to_uppercase(), suffix)).unwrap_or_default();
+        if value.is_empty() && suffix == "CLIENT_ID" {
+            return self.builtin_client_id().to_string();
+        }
+        value
     }
     fn authorize(self) -> &'static str {
         match self {

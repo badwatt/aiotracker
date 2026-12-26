@@ -353,6 +353,30 @@ async fn login_registration_policy_and_csrf() {
             .status(),
         200
     );
+    assert_eq!(
+        login(&http, &site, &site, ADMIN_EMAIL, ADMIN_PASSWORD)
+            .await
+            .status(),
+        303
+    );
+    let proxy = http
+        .post(format!("{site}/login"))
+        .header("origin", "https://public.example.org")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-host", "public.example.org")
+        .form(&[("email", ADMIN_EMAIL), ("password", ADMIN_PASSWORD)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxy.status(), 303);
+    let evil = http
+        .post(format!("{site}/login"))
+        .header("origin", "https://evil.example.org")
+        .form(&[("email", ADMIN_EMAIL), ("password", ADMIN_PASSWORD)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil.status(), 403);
     let missing = login(&http, &site, base, "nobody@example.org", "wrong password").await;
     assert_eq!(missing.status(), 200);
     assert!(

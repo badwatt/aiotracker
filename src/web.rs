@@ -179,6 +179,68 @@ pub async fn router(
     Ok(routes(web))
 }
 
+fn same_origin(req: &axum::extract::Request, base: &str) -> bool {
+    if req.method() != axum::http::Method::POST {
+        return true;
+    }
+    let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let Ok(origin_url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https")
+        || !origin_url.username().is_empty()
+        || origin_url.password().is_some()
+        || origin_url.query().is_some()
+        || origin_url.fragment().is_some()
+        || origin_url.path() != "/"
+    {
+        return false;
+    }
+    let normalized = origin_url.origin().ascii_serialization();
+    if normalized == base {
+        return true;
+    }
+    let first_header = |name: &str| {
+        req.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let Some(host) = first_header("x-forwarded-host").or_else(|| first_header("host")) else {
+        return false;
+    };
+    if host.contains(['/', '@', '?', '#']) || host.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Ok(base_url) = reqwest::Url::parse(base) else {
+        return false;
+    };
+    let matches = |scheme: &str| {
+        reqwest::Url::parse(&format!("{scheme}://{host}"))
+            .ok()
+            .is_some_and(|url| url.origin().ascii_serialization() == normalized)
+    };
+    if let Some(proto) = first_header("x-forwarded-proto") {
+        return matches!(proto, "http" | "https") && matches(proto);
+    }
+    // The configured public host keeps its configured scheme; direct local/IP access uses http.
+    if reqwest::Url::parse(&format!("{}://{host}", base_url.scheme()))
+        .ok()
+        .is_some_and(|u| u.origin().ascii_serialization() == base)
+    {
+        return false;
+    }
+    matches("http")
+}
+
 fn routes(web: Arc<Web>) -> Router {
     let app = web.app.clone();
     let mut routes = Router::new()
@@ -198,7 +260,7 @@ fn routes(web: Arc<Web>) -> Router {
     let secure = web.base.starts_with("https://");
     routes.with_state(web).layer(DefaultBodyLimit::max(16384))
     .layer(middleware::from_fn(move|req:axum::extract::Request,next:middleware::Next|{
-        let valid=req.method()!=axum::http::Method::POST || req.headers().get(header::ORIGIN).and_then(|v|v.to_str().ok())==Some(origin.as_str());
+        let valid=same_origin(&req,&origin);
         async move{if valid {next.run(req).await}else{StatusCode::FORBIDDEN.into_response()}}
     }))
     .layer(middleware::map_response(move |mut res:Response|async move{
@@ -380,7 +442,14 @@ async fn start(
 ) -> Result<Response> {
     let user = w.user(&headers).await?;
     let access = user.access.clone();
-    let info = w.clients.get(&f.service).ok_or(BAD)?.clone();
+    let Some(info) = w.clients.get(&f.service).cloned() else {
+        return dashboard(
+            &w,
+            user,
+            "Ese proveedor no está habilitado en el servidor. El administrador debe configurar su CLIENT_ID una sola vez en el entorno.",
+        )
+        .await;
+    };
     let features = Features {
         history: f.history.is_some(),
         progress: f.progress.is_some(),
