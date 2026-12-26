@@ -1115,3 +1115,39 @@ async fn headless_retries_once_on_401_and_persists_rotation() {
     assert_eq!(tokens.refresh, "r2");
     assert_eq!(tokens.access, "fresh");
 }
+
+#[tokio::test]
+async fn token_exchange_sends_a_user_agent() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let capture = seen.clone();
+    let endpoint = axum::routing::post(move |headers: axum::http::HeaderMap| {
+        let capture = capture.clone();
+        async move {
+            *capture.lock().unwrap() = headers
+                .get("user-agent")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            Json(json!({
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "expires_in": 3600
+            }))
+        }
+    });
+    let exchange = listen(Router::new().route("/token", endpoint)).await;
+    let mut info = ClientInfo::new(
+        Trakt,
+        "client".into(),
+        "https://tracker.example/oauth/callback/trakt".into(),
+    );
+    info.test_url = Some(format!("{exchange}/token"));
+    if let Err(error) = info
+        .exchange(&Client::new(), Grant::Code("code", "verifier"))
+        .await
+    {
+        panic!("token exchange failed: {} ({})", error.detail, error.status);
+    }
+    let ua = seen.lock().unwrap().clone();
+    assert!(!ua.is_empty(), "the token exchange must send a User-Agent");
+}

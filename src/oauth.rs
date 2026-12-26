@@ -10,6 +10,12 @@ use std::{
     sync::Weak,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const USER_AGENT: &str = concat!(
+    "AIOTracker/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/badwatt/aiotracker)"
+);
 const UP: StatusCode = StatusCode::BAD_GATEWAY;
 fn now() -> u64 {
     SystemTime::now()
@@ -162,7 +168,11 @@ impl ClientInfo {
         let url = self.service.endpoint(refresh);
         #[cfg(test)]
         let url = self.test_url.as_deref().unwrap_or(url);
-        let req = http.post(url);
+        // Trakt sits behind Cloudflare, which answers 403 to requests without
+        // a User-Agent; reqwest sends none by default.
+        let req = http
+            .post(url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT);
         let req = match self.service {
             Trakt => req
                 .header("trakt-api-key", &self.id)
