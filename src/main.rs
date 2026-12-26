@@ -1,9 +1,10 @@
 use aiotracker::{
     App, Features,
+    notify::NotificationSettings,
     provider::{Config, Remote, Service},
 };
 use rusqlite::Connection;
-use std::env;
+use std::{env, sync::Arc};
 
 fn setting(name: &str) -> String {
     env::var(name).unwrap_or_default()
@@ -62,6 +63,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
     } else {
         let (token, cfg) = headless()?;
+        let mailer = aiotracker::mail::Mailer::from_env()?.map(Arc::new);
+        app.set_notifier(Some(Arc::new(aiotracker::notify::Notifier::new(
+            mailer.clone(),
+        ))));
+        let notify_email = setting("NOTIFY_EMAIL").trim().to_string();
+        let ntfy_url = setting("NTFY_URL").trim().to_string();
+        let notify_webhook = setting("NOTIFY_WEBHOOK").trim().to_string();
+        if !notify_email.is_empty() || !ntfy_url.is_empty() || !notify_webhook.is_empty() {
+            if !notify_email.is_empty() && mailer.is_none() {
+                return Err("NOTIFY_EMAIL requires SMTP_HOST and SMTP_FROM".into());
+            }
+            let settings = NotificationSettings {
+                email: notify_email.clone(),
+                email_enabled: !notify_email.is_empty(),
+                ntfy_url: ntfy_url.clone(),
+                ntfy_token: setting("NTFY_TOKEN").trim().to_string(),
+                ntfy_enabled: !ntfy_url.is_empty(),
+                webhook_url: notify_webhook.clone(),
+                webhook_enabled: !notify_webhook.is_empty(),
+            };
+            settings.validate().map_err(|e| e.to_string())?;
+            app.set_alert_settings(&token, &settings).await?;
+        }
         let refresh = setting(&format!(
             "{}_REFRESH_TOKEN",
             cfg.service.key().to_uppercase()

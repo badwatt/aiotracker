@@ -91,6 +91,18 @@ Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al com
 
 `PUBLIC_URL` debe coincidir con la dirección pública que usas en el navegador para que el callback OAuth vuelva al dominio correcto. El login y los botones aceptan también el mismo host de la petición y `X-Forwarded-Host`/`X-Forwarded-Proto` del proxy, por lo que un `403` previo por acceder por IP/localhost con otro `PUBLIC_URL` ya no bloquea el formulario; aun así, registra en cada proveedor el callback que indica la tabla con tu dominio real.
 
+### Notificaciones de error
+
+Cada usuario puede activar avisos en **Notificaciones** dentro de su panel. Canales disponibles:
+
+- **Email:** usa el `SMTP_*` configurado en el servidor y el correo indicado en el formulario.
+- **ntfy:** URL del tema (por ejemplo `https://ntfy.sh/mi-tema` o un servidor propio) y token opcional en `Authorization: Bearer`.
+- **Webhook JSON:** `POST` con `{"service":"AIOTracker","subject":"...","detail":"..."}` a la URL indicada.
+
+Se envía un aviso cuando falla la lectura del historial (`pull`) o el envío de un evento (`push`) al tracker activo, incluidos errores HTTP, de OAuth y timeouts. El aviso incluye tracker, operación y estado; nunca tokens ni cuerpos de petición. Hay un límite de un aviso cada 5 minutos por cuenta para evitar ráfagas.
+
+En modo headless, configura los canales con `NOTIFY_EMAIL`, `NTFY_URL`, `NTFY_TOKEN` y `NOTIFY_WEBHOOK`. `NOTIFY_EMAIL` requiere `SMTP_HOST` y `SMTP_FROM`; las URLs deben ser `http` o `https`.
+
 ## Añadir directamente en AIOStreams
 
 1. Publica el servicio tras un proxy HTTPS accesible **desde el servidor AIOStreams**. Su `localhost` no es el de tu máquina. Mantén las rutas y métodos GET y POST. Desactiva los registros de URL del proxy: la URL es una credencial con permisos de escritura.

@@ -5,12 +5,14 @@ use axum::{
     middleware,
     routing::{get, post},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
+pub mod mail;
+pub mod notify;
 
 pub type Result<T> = std::result::Result<T, StatusCode>;
 const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
@@ -109,6 +111,7 @@ struct Account<T> {
 pub struct App<T> {
     db: Mutex<Connection>,
     accounts: tokio::sync::RwLock<HashMap<String, Arc<Account<T>>>>,
+    notifier: std::sync::RwLock<Option<Arc<notify::Notifier>>>,
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
@@ -145,6 +148,7 @@ impl<T: Tracker> App<T> {
             CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
             CREATE TABLE IF NOT EXISTS connections(access TEXT NOT NULL, service TEXT NOT NULL, config TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, PRIMARY KEY(access,service));
             CREATE TABLE IF NOT EXISTS active_trackers(access TEXT PRIMARY KEY, service TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS alerts(account TEXT PRIMARY KEY, config TEXT NOT NULL, last_sent INTEGER NOT NULL DEFAULT 0);
             CREATE TRIGGER IF NOT EXISTS remove_connections AFTER DELETE ON users BEGIN
               DELETE FROM oauth WHERE owner=old.access;
               DELETE FROM connections WHERE access=old.access;
@@ -154,6 +158,7 @@ impl<T: Tracker> App<T> {
         Ok(Arc::new(Self {
             db: Mutex::new(db),
             accounts: Default::default(),
+            notifier: Default::default(),
         }))
     }
     pub async fn install(&self, token: &str, tracker: T) {
@@ -172,6 +177,90 @@ impl<T: Tracker> App<T> {
             .get(&digest(token))
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)
+    }
+    pub fn set_notifier(&self, notifier: Option<Arc<notify::Notifier>>) {
+        if let Ok(mut guard) = self.notifier.write() {
+            *guard = notifier;
+        }
+    }
+    pub async fn set_alert_settings(
+        &self,
+        token: &str,
+        settings: &notify::NotificationSettings,
+    ) -> rusqlite::Result<()> {
+        let encoded = serde_json::to_string(settings).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.db.lock().await.execute(
+            "INSERT INTO alerts(account,config) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET config=excluded.config",
+            params![digest(token), encoded],
+        )?;
+        Ok(())
+    }
+    pub async fn clear_alert_settings(&self, token: &str) -> rusqlite::Result<()> {
+        self.db
+            .lock()
+            .await
+            .execute("DELETE FROM alerts WHERE account=?", [digest(token)])?;
+        Ok(())
+    }
+    pub async fn alert_settings(
+        &self,
+        token: &str,
+    ) -> rusqlite::Result<Option<notify::NotificationSettings>> {
+        let raw: Option<String> = self
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT config FROM alerts WHERE account=?",
+                [digest(token)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+    pub async fn alert(&self, account_key: &str, subject: &str, detail: &str) {
+        let notifier = self.notifier.read().ok().and_then(|guard| guard.clone());
+        let Some(notifier) = notifier else { return };
+        let settings = {
+            let db = self.db.lock().await;
+            let row: Option<(String, i64)> = match db
+                .query_row(
+                    "SELECT config,last_sent FROM alerts WHERE account=?",
+                    [account_key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            {
+                Ok(row) => row,
+                Err(_) => return,
+            };
+            let Some((raw, last_sent)) = row else { return };
+            let Ok(settings) = serde_json::from_str::<notify::NotificationSettings>(&raw) else {
+                return;
+            };
+            if !settings.enabled() {
+                return;
+            }
+            let now: i64 = db
+                .query_row("SELECT unixepoch()", [], |r| r.get(0))
+                .unwrap_or(0);
+            if now.saturating_sub(last_sent) < 300 {
+                return;
+            }
+            if db
+                .execute(
+                    "UPDATE alerts SET last_sent=? WHERE account=?",
+                    params![now, account_key],
+                )
+                .is_err()
+            {
+                return;
+            }
+            settings
+        };
+        let subject = subject.to_owned();
+        let detail = detail.to_owned();
+        tokio::spawn(async move { notifier.send(&settings, &subject, &detail).await });
     }
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
@@ -219,7 +308,18 @@ async fn pull<T: Tracker>(
 ) -> Result<Json<Value>> {
     let account = app.account(&token).await?;
     let t = &account.tracker;
-    let snapshot = t.read().await?;
+    let snapshot = match t.read().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            app.alert(
+                &digest(&token),
+                "AIOTracker: error leyendo el historial",
+                &format!("{} devolvio HTTP {}", t.name(), error.as_u16()),
+            )
+            .await;
+            return Err(error);
+        }
+    };
     Ok(Json(snapshot.response(t.name(), q.since.as_deref())?))
 }
 async fn push<T: Tracker>(
@@ -273,6 +373,17 @@ async fn push<T: Tracker>(
                     e.event,
                     status.as_u16()
                 );
+                app.alert(
+                    &key,
+                    "AIOTracker: error enviando evento",
+                    &format!(
+                        "{}/{} devolvio HTTP {}",
+                        tracker.name(),
+                        e.event,
+                        status.as_u16()
+                    ),
+                )
+                .await;
                 return Err(status);
             }
             Err(_) => {
@@ -281,6 +392,12 @@ async fn push<T: Tracker>(
                     tracker.name(),
                     e.event
                 );
+                app.alert(
+                    &key,
+                    "AIOTracker: error enviando evento",
+                    &format!("{}/{} supero el tiempo de espera", tracker.name(), e.event),
+                )
+                .await;
                 return Err(StatusCode::GATEWAY_TIMEOUT);
             }
         }

@@ -1,6 +1,7 @@
 mod auth;
-mod mail;
 use super::*;
+use crate::mail;
+use crate::notify::NotificationSettings;
 use axum::response::Redirect;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,7 @@ struct Page {
     settings: Option<Features>,
     smtp: bool,
     verified: bool,
+    notify: NotificationSettings,
     fav: bool,
     hist: bool,
     prog: bool,
@@ -95,6 +97,7 @@ pub async fn router(
     registration: bool,
 ) -> std::result::Result<Router, Box<dyn std::error::Error>> {
     let mail = mail::Mailer::from_env()?.map(Arc::new);
+    app.set_notifier(Some(Arc::new(crate::notify::Notifier::new(mail.clone()))));
     let url = reqwest::Url::parse(&base)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.query().is_some()
@@ -324,6 +327,7 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/forgot", get(forgot_page).post(auth::forgot))
         .route("/reset", get(auth::reset_form).post(auth::reset))
         .route("/admin", post(manage))
+        .route("/notifications", post(notifications))
         .route("/select", post(select_provider))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));
@@ -377,7 +381,7 @@ async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
     let mut page = w.page("dashboard");
     page.admin = user.email == w.admin;
-    page.email = user.email;
+    page.email = user.email.clone();
     page.verified = user.verified;
     page.message = message.into();
     let db = w.app.db.lock().await;
@@ -388,6 +392,20 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             |r| r.get(0),
         )
         .map_err(|_| INTERNAL)?;
+    let notify_raw: Option<String> = db
+        .query_row(
+            "SELECT config FROM alerts WHERE account=?",
+            [digest(&manifest)],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| INTERNAL)?;
+    page.notify = notify_raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| NotificationSettings {
+            email: user.email.clone(),
+            ..Default::default()
+        });
     let active: Option<String> = db
         .query_row(
             "SELECT service FROM active_trackers WHERE access=?",
@@ -533,11 +551,96 @@ async fn manage(State(w): State<Arc<Web>>, h: HeaderMap, Form(f): Form<Admin>) -
             let mut accounts = w.app.accounts.write().await;
             let token:String=w.app.db.lock().await.query_row("DELETE FROM users WHERE access=(SELECT access FROM logins WHERE email=? AND admin=0) RETURNING manifest",[email],|r|r.get(0)).optional().map_err(|_|INTERNAL)?.ok_or(StatusCode::NOT_FOUND)?;
             accounts.remove(&digest(&token));
+            let _ = w.app.clear_alert_settings(&token).await;
             "Cuenta y acceso eliminados."
         }
         _ => return Err(BAD),
     };
     dashboard(&w, user, message).await
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NotificationForm {
+    email: String,
+    email_enabled: Option<String>,
+    ntfy_url: String,
+    ntfy_token: String,
+    ntfy_enabled: Option<String>,
+    webhook_url: String,
+    webhook_enabled: Option<String>,
+}
+async fn notifications(
+    State(w): State<Arc<Web>>,
+    headers: HeaderMap,
+    Form(f): Form<NotificationForm>,
+) -> Result<Response> {
+    let user = w.user(&headers).await?;
+    let email_enabled = f.email_enabled.is_some();
+    if email_enabled && w.mail.is_none() {
+        return dashboard(
+            &w,
+            user,
+            "SMTP no está configurado en el servidor; no se guardaron las notificaciones por correo.",
+        )
+        .await;
+    }
+    let email = if f.email.trim().is_empty() {
+        user.email.clone()
+    } else {
+        auth::normalize(&f.email).map_err(|_| BAD)?
+    };
+    let manifest: String = w
+        .app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT manifest FROM users WHERE access=?",
+            [&user.access],
+            |r| r.get(0),
+        )
+        .map_err(|_| INTERNAL)?;
+    let existing = w
+        .app
+        .alert_settings(&manifest)
+        .await
+        .map_err(|_| INTERNAL)?;
+    let ntfy_enabled = f.ntfy_enabled.is_some();
+    let ntfy_token = if !f.ntfy_token.trim().is_empty() {
+        f.ntfy_token.trim().to_string()
+    } else if ntfy_enabled {
+        existing.map(|s| s.ntfy_token).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let settings = NotificationSettings {
+        email,
+        email_enabled,
+        ntfy_url: f.ntfy_url.trim().into(),
+        ntfy_token,
+        ntfy_enabled,
+        webhook_url: f.webhook_url.trim().into(),
+        webhook_enabled: f.webhook_enabled.is_some(),
+    };
+    if let Err(error) = settings.validate() {
+        let reason = match error {
+            "invalid notification email" => "correo no válido",
+            "invalid ntfy URL" => "URL de ntfy no válida",
+            "invalid webhook URL" => "URL de webhook no válida",
+            _ => error,
+        };
+        return dashboard(
+            &w,
+            user,
+            &format!("No se guardaron las notificaciones: {reason}."),
+        )
+        .await;
+    }
+    w.app
+        .set_alert_settings(&manifest, &settings)
+        .await
+        .map_err(|_| INTERNAL)?;
+    dashboard(&w, user, "Notificaciones guardadas.").await
 }
 #[derive(Deserialize)]
 struct Settings {

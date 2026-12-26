@@ -1327,3 +1327,170 @@ async fn legacy_single_tracker_migrates_to_connections() {
         .is_none()
     );
 }
+
+#[tokio::test]
+async fn notification_settings_and_error_alerts() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let manifest: String = app
+        .db
+        .lock()
+        .await
+        .query_row("SELECT manifest FROM users LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let (smtp_port, messages) = smtp_stub().await;
+    let ntfy_hits = Arc::new(Mutex::new(Vec::<(HeaderMap, String)>::new()));
+    let ntfy_log = ntfy_hits.clone();
+    let webhook_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let webhook_log = webhook_hits.clone();
+    let hooks = listen(
+        Router::new()
+            .route(
+                "/ntfy",
+                post(move |headers: HeaderMap, body: String| {
+                    let log = ntfy_log.clone();
+                    async move {
+                        log.lock().await.push((headers, body));
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/webhook",
+                post(move |body: String| {
+                    let log = webhook_log.clone();
+                    async move {
+                        log.lock().await.push(body);
+                        StatusCode::OK
+                    }
+                }),
+            ),
+    )
+    .await;
+    let mailer = Arc::new(mail::Mailer::local(smtp_port));
+    app.set_notifier(Some(Arc::new(crate::notify::Notifier::new(Some(
+        mailer.clone(),
+    )))));
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: Some(mailer),
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    let response = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(response.status(), 303);
+    let cookie = cookie_pair(&response);
+    let form = vec![
+        ("email", "alerts@example.org".to_string()),
+        ("email_enabled", "on".to_string()),
+        ("ntfy_url", format!("{hooks}/ntfy")),
+        ("ntfy_token", "secret-token".to_string()),
+        ("ntfy_enabled", "on".to_string()),
+        ("webhook_url", format!("{hooks}/webhook")),
+        ("webhook_enabled", "on".to_string()),
+    ];
+    let saved = http
+        .post(format!("{site}/notifications"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200);
+    assert!(
+        saved
+            .text()
+            .await
+            .unwrap()
+            .contains("Notificaciones guardadas.")
+    );
+    let settings = app.alert_settings(&manifest).await.unwrap().unwrap();
+    assert_eq!(settings.email, "alerts@example.org");
+    assert!(settings.email_enabled && settings.ntfy_enabled && settings.webhook_enabled);
+    assert_eq!(settings.ntfy_token, "secret-token");
+
+    let mut keep_token = form.clone();
+    keep_token[3].1.clear();
+    let response = http
+        .post(format!("{site}/notifications"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&keep_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        app.alert_settings(&manifest)
+            .await
+            .unwrap()
+            .unwrap()
+            .ntfy_token,
+        "secret-token"
+    );
+
+    let upstream =
+        listen(Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })).await;
+    let mut remote = Remote::new(Config {
+        service: Trakt,
+        client_id: "client".into(),
+        token: "token".into(),
+        features: Features {
+            history: true,
+            progress: true,
+            favourites: true,
+            ratings: true,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&upstream);
+    app.install(&manifest, remote).await;
+    let response = http
+        .get(format!("{site}/{manifest}/watch_state/pull.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+
+    for _ in 0..100 {
+        if !ntfy_hits.lock().await.is_empty()
+            && !webhook_hits.lock().await.is_empty()
+            && !messages.lock().await.is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ntfy = ntfy_hits.lock().await;
+    let (headers, body) = ntfy.first().expect("ntfy alert");
+    assert_eq!(
+        headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer secret-token"
+    );
+    assert!(body.contains("trakt devolvio HTTP 502"));
+    let webhook = webhook_hits.lock().await;
+    let payload: serde_json::Value =
+        serde_json::from_str(webhook.first().expect("webhook alert")).unwrap();
+    assert_eq!(payload["service"], "AIOTracker");
+    assert!(
+        payload["detail"]
+            .as_str()
+            .unwrap()
+            .contains("trakt devolvio HTTP 502")
+    );
+    let mails = messages.lock().await;
+    assert!(
+        mails
+            .iter()
+            .any(|body| decode_qp(body).contains("trakt devolvio HTTP 502")),
+        "expected email alert, got {mails:?}"
+    );
+}

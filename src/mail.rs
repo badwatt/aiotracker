@@ -4,7 +4,7 @@ use lettre::{
 };
 use std::{env, time::Duration};
 
-pub(super) struct Mailer {
+pub struct Mailer {
     sender: Mailbox,
     transport: AsyncSmtpTransport<Tokio1Executor>,
 }
@@ -44,6 +44,20 @@ impl Mailer {
                 .build(),
         }
     }
+    pub async fn send_alert(
+        &self,
+        email: &str,
+        subject: &str,
+        body: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let msg = Message::builder()
+            .from(self.sender.clone())
+            .to(email.parse()?)
+            .subject(subject.to_owned())
+            .body(body.to_owned())?;
+        self.transport.send(msg).await?;
+        Ok(())
+    }
     pub async fn send(
         &self,
         email: &str,
@@ -55,9 +69,11 @@ impl Mailer {
         } else {
             "Activa tu cuenta"
         };
-        let msg=Message::builder().from(self.sender.clone()).to(email.parse()?).subject(format!("AIOTracker · {subject}"))
-        .body(format!("{subject} en AIOTracker con este enlace de un solo uso. Caduca en 20 minutos.\n\n{link}\n\nSi no lo has solicitado, ignora este correo."))?;
-        self.transport.send(msg).await?;
-        Ok(())
+        self.send_alert(
+            email,
+            &format!("AIOTracker · {subject}"),
+            &format!("{subject} en AIOTracker con este enlace de un solo uso. Caduca en 20 minutos.\n\n{link}\n\nSi no lo has solicitado, ignora este correo."),
+        )
+        .await
     }
 }
