@@ -110,6 +110,67 @@ async fn trakt_low_progress_scrobble_is_ignored() {
 }
 
 #[tokio::test]
+async fn write_errors_are_classified_and_tmdb_only_ids_are_numeric() {
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = step.clone();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let log = bodies.clone();
+    let stub = Router::new().fallback(any(move |_: Uri, bytes: Bytes| {
+        let count = count.clone();
+        let log = log.clone();
+        async move {
+            log.lock().await.push(serde_json::from_slice::<Value>(&bytes).unwrap());
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok::<_, StatusCode>(Json(json!({"added":{"episodes":0,"movies":0},"not_found":{"episodes":[{"ids":{"tmdb":1}}],"movies":[]}}))),
+                1 => Err(StatusCode::SERVICE_UNAVAILABLE),
+                2 => Err(StatusCode::TOO_MANY_REQUESTS),
+                3 => Err(StatusCode::BAD_REQUEST),
+                _ => Ok(Json(json!({"added":{"episodes":1,"movies":0},"not_found":{"episodes":[],"movies":[]}}))),
+            }
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Trakt,
+        client_id: "client".into(),
+        token: "secret".into(),
+        features: Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let event: Event = serde_json::from_value(json!({
+        "id":"played-tmdb","event":"played","at":1798319313,"metaId":"tmdb:107113","videoId":"tmdb:107113:1:1","season":1,"episode":1,"ids":{"tmdb":"107113"}
+    }))
+    .unwrap();
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(remote.send("series", &event).await.unwrap_err(), UP);
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    remote.send("series", &event).await.unwrap();
+    let requests = bodies.lock().await;
+    let show = &requests[4]["shows"][0];
+    assert_eq!(show["ids"]["tmdb"], 107113);
+    assert!(show["ids"]["tmdb"].is_u64());
+    assert_eq!(show["seasons"][0]["episodes"][0]["number"], 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {

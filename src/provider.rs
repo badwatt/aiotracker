@@ -132,6 +132,8 @@ impl Remote {
         match res.status().as_u16() {
             200..=299 => Ok(res),
             401 | 403 | 429 => Err(res.status()),
+            // Other 4xx responses reject this request permanently; retrying would block the queue.
+            400..=499 => Err(StatusCode::UNPROCESSABLE_ENTITY),
             _ => Err(UP),
         }
     }
@@ -167,7 +169,7 @@ impl Remote {
                     path,
                     summary
                 );
-                return Err(UP);
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
             }
             if remove {
                 let summary: String = v.to_string().chars().take(300).collect();
