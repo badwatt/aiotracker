@@ -4,11 +4,11 @@ Linux amd64, Podman 6.2.1 (comando `docker`), Rust 1.100.1, compilación release
 
 | Medida | Resultado local |
 |---|---:|
-| Imagen sin comprimir | 8 445 189 bytes |
-| RSS del proceso tras leer el manifest | 6 552 KiB |
-| CPU acumulada al iniciar / cinco segundos después | 5,611 ms / 5,611 ms |
+| Imagen sin comprimir | 8 615 173 bytes |
+| RSS del proceso tras leer el manifest | 6 832 KiB |
+| CPU acumulada al iniciar / cinco segundos después | 5,750 ms / 5,750 ms |
 
-No se observó incremento de CPU durante esos cinco segundos. El promedio desde el arranque bajó de 0,51 % a 0,09 %. RSS incluye bibliotecas y páginas compartidas; no equivale a la memoria atribuida al contenedor. No extrapolar a una sincronización grande: el proceso mantiene el snapshot en memoria y Simkl conserva una copia entre consultas.
+No se observó incremento de CPU durante esos cinco segundos. El promedio desde el arranque bajó de 0,52 % a 0,09 %. RSS incluye bibliotecas y páginas compartidas; no equivale a la memoria atribuida al contenedor. No extrapolar a una sincronización grande: el proceso mantiene el snapshot en memoria y Simkl conserva una copia entre consultas.
 
 ```sh
 docker build -t localhost/aiotracker:local .
