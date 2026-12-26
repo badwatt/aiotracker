@@ -37,6 +37,9 @@ async fn providers_round_trip_and_fail_closed() {
  "/movies/1"=>json!({"runtime":100}),
  "/sync/playback" if service==Trakt=>{assert!(uri.query().unwrap().contains("extended=full"));json!([{"movie":{"ids":movie["ids"],"runtime":100},"progress":35}])},
  "/sync/playback"=>json!([{"movie":movie,"progress":35,"runtime":100}]),"/sync/tracking/playing/movies"=>json!([{"ids":movie["ids"],"playback":{"progress_percent":35,"runtime_seconds":6000}}]),
+ "/sync/watched/shows" if service==Trakt=>{let q=uri.query().unwrap();assert!(q.contains("extended=progress")&&q.contains("page=1")&&q.contains("limit=100"));json!([{"show":show,"seasons":episodes}])},
+ "/sync/watchlist/movies/rank/asc" if service==Trakt=>{assert!(uri.query().unwrap().contains("extended=full"));json!([{"movie":movie,"listed_at":"2025-01-02T00:00:00Z"}])},
+ "/sync/watchlist/shows/rank/asc" if service==Trakt=>json!([]),
  "/sync/watched/shows"=>json!([{"show":show,"seasons":episodes}]),"/sync/tracking/watched/episodes"=>json!([{"show":show,"season_number":2,"number":7,"watched_at":"2025-01-01T00:00:00Z"}]),"/sync/watched"=>json!({"movies":[],"episodes":[{"episode":{"season":2,"number":7,"show":show},"last_watched_at":"2025-01-01T00:00:00Z"}]}),
  "/sync/watchlist/movies"=>json!([{"movie":movie}]),"/sync/tracking/planning/movies"=>json!([movie]),"/watchlist/items"=>json!({"movies":[movie],"shows":[]}),
  "/sync/ratings/movies" if service==Wetrakr=>json!([{"ids":movie["ids"],"interactions":{"user":{"rating":{"rating":8}}}}]),"/sync/ratings/movies"=>json!([{"movie":movie,"rating":8}]),"/sync/ratings"=>json!({"movies":[{"movie":movie,"rating":8}]}),_=>json!([])}))

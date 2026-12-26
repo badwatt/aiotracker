@@ -87,13 +87,16 @@ impl Snapshot {
             list = History;
         }
         if list == History && !movie && matches!(target, "shows" | "anime") {
-            if r["seasons"].is_null() && r["watched_episodes_count"].as_u64() == Some(0) {
+            let Some(seasons) = r["seasons"].as_array() else {
                 return Ok(());
-            }
-            for season in array(&r["seasons"])? {
+            };
+            for season in seasons {
                 let s = season["number"].as_u64().ok_or(UP)?;
-                for ep in array(&season["episodes"])? {
-                    if ep["watched"] == false {
+                let Some(episodes) = season["episodes"].as_array() else {
+                    continue;
+                };
+                for ep in episodes {
+                    if ep["watched"] == false || ep["plays"].as_u64() == Some(0) {
                         continue;
                     }
                     let n = ep["number"].as_u64().ok_or(UP)?;
@@ -234,7 +237,7 @@ impl Remote {
                     req = req.query(&[("cursor", &cursor)])
                 }
             }
-            if svc == Wetrakr || (svc == Trakt && list != History) {
+            if svc == Wetrakr || svc == Trakt {
                 req = req.query(&[("page", page), ("limit", 100)])
             }
             let response = self.execute(req).await?;
@@ -326,10 +329,16 @@ impl Remote {
                 _ => return Err(UP),
             };
             for target in targets {
-                let route = if target.is_empty() {
-                    path.into()
-                } else {
-                    format!("{path}/{target}")
+                let route = match (svc, list, *target) {
+                    (Trakt, Watchlist, "movies") => {
+                        "/sync/watchlist/movies/rank/asc?extended=full".into()
+                    }
+                    (Trakt, Watchlist, "shows") => {
+                        "/sync/watchlist/shows/rank/asc?extended=full".into()
+                    }
+                    (Trakt, History, "shows") => "/sync/watched/shows?extended=progress".into(),
+                    _ if target.is_empty() => path.into(),
+                    _ => format!("{path}/{target}"),
                 };
                 self.pages(&mut out, list, target, &route).await?;
             }
