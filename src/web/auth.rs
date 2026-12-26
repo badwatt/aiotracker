@@ -149,13 +149,9 @@ impl Web {
         Ok(user)
     }
 
-    fn cookie(&self, token: &str) -> String {
+    fn cookie(&self, token: &str, secure: bool) -> String {
         let age = if token.is_empty() { 0 } else { 604800 };
-        let secure = if self.base.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
+        let secure = if secure { "; Secure" } else { "" };
         format!("aio_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
     }
 
@@ -256,7 +252,14 @@ pub(super) async fn login(
     )
     .map_err(|_| INTERNAL)?;
     drop(db);
-    Ok(([(header::SET_COOKIE, w.cookie(&token))], Redirect::to("/")).into_response())
+    Ok((
+        [(
+            header::SET_COOKIE,
+            w.cookie(&token, request_secure(&h, &w.base)),
+        )],
+        Redirect::to("/"),
+    )
+        .into_response())
 }
 
 pub(super) async fn logout(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
@@ -268,7 +271,14 @@ pub(super) async fn logout(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Re
             .execute("DELETE FROM sessions WHERE id=?", [id])
             .map_err(|_| INTERNAL)?;
     }
-    Ok(([(header::SET_COOKIE, w.cookie(""))], Redirect::to("/login")).into_response())
+    Ok((
+        [(
+            header::SET_COOKIE,
+            w.cookie("", request_secure(&h, &w.base)),
+        )],
+        Redirect::to("/login"),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

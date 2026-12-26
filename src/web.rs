@@ -179,15 +179,64 @@ pub async fn router(
     Ok(routes(web))
 }
 
+fn header_first<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+fn forwarded_param<'a>(value: &'a str, key: &str) -> Option<&'a str> {
+    value
+        .split(',')
+        .next()
+        .and_then(|entry| {
+            entry.split(';').find_map(|part| {
+                let (name, value) = part.trim().split_once('=')?;
+                name.eq_ignore_ascii_case(key)
+                    .then(|| value.trim_matches('"'))
+            })
+        })
+        .filter(|v| !v.is_empty())
+}
+fn request_secure(h: &HeaderMap, base: &str) -> bool {
+    if let Some(proto) = header_first(h, "x-forwarded-proto") {
+        return proto.eq_ignore_ascii_case("https");
+    }
+    if let Some(forwarded) = header_first(h, "forwarded")
+        && let Some(proto) = forwarded_param(forwarded, "proto")
+    {
+        return proto.eq_ignore_ascii_case("https");
+    }
+    if let Some(origin) = header_first(h, "origin")
+        && let Ok(url) = reqwest::Url::parse(origin)
+    {
+        return url.scheme() == "https";
+    }
+    let host = header_first(h, "x-forwarded-host").or_else(|| header_first(h, "host"));
+    if let Some(host) = host {
+        let hostname = host
+            .split(':')
+            .next()
+            .unwrap_or(host)
+            .trim_matches(['[', ']']);
+        if matches!(hostname, "localhost" | "127.0.0.1" | "::1") {
+            return false;
+        }
+    }
+    base.starts_with("https://")
+}
+
 fn same_origin(req: &axum::extract::Request, base: &str) -> bool {
     if req.method() != axum::http::Method::POST {
         return true;
     }
-    let Some(origin) = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-    else {
+    // Modern browsers mark same-origin form posts even when a proxy rewrites Host/Origin.
+    if header_first(req.headers(), "sec-fetch-site") == Some("same-origin") {
+        return true;
+    }
+    let Some(origin) = header_first(req.headers(), "origin") else {
         return false;
     };
     let Ok(origin_url) = reqwest::Url::parse(origin) else {
@@ -206,15 +255,12 @@ fn same_origin(req: &axum::extract::Request, base: &str) -> bool {
     if normalized == base {
         return true;
     }
-    let first_header = |name: &str| {
-        req.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-    };
-    let Some(host) = first_header("x-forwarded-host").or_else(|| first_header("host")) else {
+    let forwarded = header_first(req.headers(), "forwarded");
+    let forward = |key: &str| forwarded.and_then(|value| forwarded_param(value, key));
+    let Some(host) = header_first(req.headers(), "x-forwarded-host")
+        .or_else(|| forward("host"))
+        .or_else(|| header_first(req.headers(), "host"))
+    else {
         return false;
     };
     if host.contains(['/', '@', '?', '#']) || host.chars().any(char::is_whitespace) {
@@ -228,7 +274,9 @@ fn same_origin(req: &axum::extract::Request, base: &str) -> bool {
             .ok()
             .is_some_and(|url| url.origin().ascii_serialization() == normalized)
     };
-    if let Some(proto) = first_header("x-forwarded-proto") {
+    if let Some(proto) =
+        header_first(req.headers(), "x-forwarded-proto").or_else(|| forward("proto"))
+    {
         return matches!(proto, "http" | "https") && matches(proto);
     }
     // The configured public host keeps its configured scheme; direct local/IP access uses http.
@@ -261,7 +309,14 @@ fn routes(web: Arc<Web>) -> Router {
     routes.with_state(web).layer(DefaultBodyLimit::max(16384))
     .layer(middleware::from_fn(move|req:axum::extract::Request,next:middleware::Next|{
         let valid=same_origin(&req,&origin);
-        async move{if valid {next.run(req).await}else{StatusCode::FORBIDDEN.into_response()}}
+        async move{
+            if valid { next.run(req).await } else {
+                (
+                    StatusCode::FORBIDDEN,
+                    Html("<!doctype html><meta charset=utf-8><title>AIOTracker · Origen no válido</title><h1>No se pudo validar el origen</h1><p>Abre AIOTracker desde la misma URL pública configurada en PUBLIC_URL, o conserva Host / X-Forwarded-Host / X-Forwarded-Proto en el proxy. No se modificó tu sesión.</p>"),
+                ).into_response()
+            }
+        }
     }))
     .layer(middleware::map_response(move |mut res:Response|async move{
         for (key,value) in [
@@ -495,18 +550,32 @@ async fn callback(
     headers: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Result<Response> {
-    let user = w.user(&headers).await?;
+    let user = match w.user(&headers).await {
+        Ok(user) => user,
+        Err(StatusCode::UNAUTHORIZED) => return Ok(Redirect::to("/login").into_response()),
+        Err(error) => return Err(error),
+    };
     let pending = {
         let mut entries = w.pending.lock().await;
-        let p = entries.get(&q.state).ok_or(BAD)?;
-        if p.browser != user.session
-            || p.access != user.access
-            || p.info.service.key() != service
-            || p.created.elapsed().as_secs() >= 600
-        {
-            return Err(StatusCode::FORBIDDEN);
+        let valid = entries.get(&q.state).is_some_and(|p| {
+            p.browser == user.session
+                && p.access == user.access
+                && p.info.service.key() == service
+                && p.created.elapsed().as_secs() < 600
+        });
+        if valid {
+            entries.remove(&q.state)
+        } else {
+            None
         }
-        entries.remove(&q.state).ok_or(BAD)?
+    };
+    let Some(pending) = pending else {
+        return dashboard(
+            &w,
+            user,
+            "La autorización OAuth ha caducado o no corresponde a esta sesión. Vuelve a pulsar el botón Conectar.",
+        )
+        .await;
     };
 
     let Some(code) = q.code.filter(|s| !s.is_empty()) else {
@@ -535,12 +604,19 @@ async fn callback(
         features: pending.features,
         token: random()?,
     };
-    save(&w, user, cfg, pending.info, tokens).await?;
+    if save(&w, &user, cfg, pending.info, tokens).await.is_err() {
+        return dashboard(
+            &w,
+            user,
+            "No se pudo guardar la conexión porque la sesión cambió. Inicia sesión de nuevo y pulsa Conectar.",
+        )
+        .await;
+    }
     Ok(Redirect::to("/").into_response())
 }
 async fn save(
     w: &Web,
-    user: auth::User,
+    user: &auth::User,
     cfg: Config,
     info: ClientInfo,
     tokens: Tokens,

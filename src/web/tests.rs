@@ -259,7 +259,9 @@ async fn pkce_callback_rotation_and_revocation() {
                 .header("cookie", cookie)
                 .send()
         };
-        assert_eq!(callback("aio_session=wrong").await.unwrap().status(), 401);
+        let unauth = callback("aio_session=wrong").await.unwrap();
+        assert_eq!(unauth.status(), 303);
+        assert_eq!(unauth.headers()["location"], "/login");
         let done = callback(&admin_cookie).await.unwrap();
         assert_eq!(done.status(), 303);
         let html = http
@@ -377,6 +379,15 @@ async fn login_registration_policy_and_csrf() {
         .await
         .unwrap();
     assert_eq!(evil.status(), 403);
+    let rewritten_proxy = http
+        .post(format!("{site}/login"))
+        .header("origin", "https://public.example.org")
+        .header("sec-fetch-site", "same-origin")
+        .form(&[("email", ADMIN_EMAIL), ("password", ADMIN_PASSWORD)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rewritten_proxy.status(), 303);
     let missing = login(&http, &site, base, "nobody@example.org", "wrong password").await;
     assert_eq!(missing.status(), 200);
     assert!(
