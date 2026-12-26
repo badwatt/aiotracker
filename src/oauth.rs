@@ -68,6 +68,27 @@ pub(crate) struct ClientInfo {
     #[cfg(test)]
     pub test_url: Option<String>,
 }
+pub(crate) struct ExchangeError {
+    pub status: StatusCode,
+    pub detail: String,
+}
+fn provider_error(body: &str, status: u16) -> String {
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let error = parsed.as_ref().and_then(|v| v["error"].as_str());
+    let description = parsed.as_ref().and_then(|v| {
+        v["error_description"]
+            .as_str()
+            .or_else(|| v["message"].as_str())
+            .or_else(|| v["error"].as_object().and_then(|e| e["message"].as_str()))
+    });
+    let detail = match (error, description) {
+        (Some(code), Some(text)) if code != text => format!("{code}: {text}"),
+        (Some(code), _) => code.to_string(),
+        (None, Some(text)) => text.to_string(),
+        _ => format!("HTTP {status}"),
+    };
+    detail.chars().take(240).collect()
+}
 impl ClientInfo {
     pub fn new(service: Service, id: String, redirect: String) -> Self {
         // Never send an operator secret on behalf of a user-supplied client ID.
@@ -108,7 +129,15 @@ impl ClientInfo {
         }
         Ok(url.into())
     }
-    pub async fn exchange(&self, http: &Client, grant: Grant<'_>) -> Result<Tokens> {
+    pub async fn exchange(
+        &self,
+        http: &Client,
+        grant: Grant<'_>,
+    ) -> std::result::Result<Tokens, ExchangeError> {
+        let request_error = |detail: &str| ExchangeError {
+            status: UP,
+            detail: detail.into(),
+        };
         let refresh = matches!(grant, Grant::Refresh(_));
         let mut fields = match grant {
             Grant::Code(code, verifier) => json!({"code":code,"code_verifier":verifier}),
@@ -142,18 +171,38 @@ impl ClientInfo {
             Wetrakr => req.header("wetrakr-api-version", "1").json(&fields),
             Simkl | Mdblist => req.form(&fields),
         };
-        let res = req.send().await.map_err(|_| UP)?;
-        match res.status().as_u16() {
-            200..=299 => (),
-            400 | 401 | 403 => return Err(StatusCode::UNAUTHORIZED),
-            429 => return Err(StatusCode::TOO_MANY_REQUESTS),
-            _ => return Err(UP),
+        let res = req
+            .send()
+            .await
+            .map_err(|_| request_error("error de red con el proveedor"))?;
+        let status = res.status();
+        if !status.is_success() {
+            let body = res.text().await.unwrap_or_default();
+            let detail = provider_error(&body, status.as_u16());
+            eprintln!(
+                "OAuth {} token endpoint returned {}: {}",
+                self.service.key(),
+                status.as_u16(),
+                detail
+            );
+            let mapped = match status.as_u16() {
+                400 | 401 | 403 => StatusCode::UNAUTHORIZED,
+                429 => StatusCode::TOO_MANY_REQUESTS,
+                _ => UP,
+            };
+            return Err(ExchangeError {
+                status: mapped,
+                detail,
+            });
         }
-        let v: Value = res.json().await.map_err(|_| UP)?;
+        let v: Value = res
+            .json()
+            .await
+            .map_err(|_| request_error("respuesta inválida del proveedor"))?;
         let access = v["access_token"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .ok_or(UP)?;
+            .ok_or_else(|| request_error("respuesta sin access_token"))?;
         let refresh = v["new_refresh_token"]
             .as_str()
             .or_else(|| v["refresh_token"].as_str())
@@ -162,8 +211,11 @@ impl ClientInfo {
                 _ => None,
             })
             .filter(|s| !s.is_empty())
-            .ok_or(UP)?;
-        let ttl = v["expires_in"].as_u64().filter(|n| *n > 0).ok_or(UP)?;
+            .ok_or_else(|| request_error("respuesta sin refresh_token"))?;
+        let ttl = v["expires_in"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| request_error("respuesta sin expires_in"))?;
         Ok(Tokens {
             access: access.into(),
             refresh: refresh.into(),
@@ -191,7 +243,8 @@ impl Session {
             let next = self
                 .info
                 .exchange(http, Grant::Refresh(&tokens.refresh))
-                .await?;
+                .await
+                .map_err(|error| error.status)?;
             let encoded = serde_json::to_string(&next).map_err(|_| INTERNAL)?;
             let changed = app
                 .db

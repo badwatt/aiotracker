@@ -530,6 +530,33 @@ async fn login_registration_policy_and_csrf() {
 }
 
 #[tokio::test]
+async fn oauth_provider_error_keeps_safe_detail() {
+    let site = listen(Router::new().route(
+        "/token",
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid_grant","error_description":"redirect_uri mismatch"})),
+            )
+        }),
+    ))
+    .await;
+    let mut info = ClientInfo::new(
+        Trakt,
+        "client".into(),
+        "https://tracker.example/oauth/callback/trakt".into(),
+    );
+    info.test_url = Some(format!("{site}/token"));
+    let error = info
+        .exchange(&Client::new(), Grant::Code("one-time", "verifier"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error.detail, "invalid_grant: redirect_uri mismatch");
+}
+
+#[tokio::test]
 async fn offline_invite_and_revocation_cleanup() {
     let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
     let base = "https://tracker.example";

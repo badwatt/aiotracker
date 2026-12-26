@@ -586,17 +586,24 @@ async fn callback(
         )
         .await;
     };
-    let Ok(tokens) = pending
+    let tokens = match pending
         .info
         .exchange(&w.http, Grant::Code(&code, &pending.verifier))
         .await
-    else {
-        return dashboard(
-            &w,
-            user,
-            "No se pudo completar la autorización. Vuelve a conectar el servicio.",
-        )
-        .await;
+    {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            return dashboard(
+                &w,
+                user,
+                &format!(
+                    "No se pudo completar la autorización ({}): {}. Vuelve a conectar el servicio.",
+                    error.status.as_u16(),
+                    error.detail
+                ),
+            )
+            .await;
+        }
     };
     let cfg = Config {
         service: pending.info.service,
