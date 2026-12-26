@@ -1,4 +1,8 @@
 use super::*;
+mod simkl;
+#[cfg(test)]
+mod simkl_test;
+pub(super) use simkl::SimklCache;
 
 fn timestamp(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
@@ -161,6 +165,19 @@ impl Snapshot {
                     .as_f64()
                     .ok_or(UP)?;
                 item["progressPercent"] = json!(progress);
+                // AIOStreams needs a runtime for percentage-only imports on a fresh profile.
+                let minutes = [&r["episode"]["runtime"], &r["runtime"], &title["runtime"]]
+                    .into_iter()
+                    .filter_map(Value::as_f64)
+                    .find(|n| *n > 0.0);
+                if let Some(seconds) = p["runtime_seconds"]
+                    .as_f64()
+                    .filter(|n| *n > 0.0)
+                    .or_else(|| minutes.map(|m| m * 60.0))
+                {
+                    item["durationMs"] = json!((seconds * 1000.0).round() as u64);
+                    item["positionMs"] = json!((seconds * 10.0 * progress).round() as u64);
+                }
                 item["videoId"] = json!(video);
                 item["played"] = json!(false);
                 if let Some(at) = timestamp(first(&[
@@ -223,7 +240,7 @@ impl Remote {
             let response = self.execute(req).await?;
             let headers = response.headers().clone();
             let v = response.json::<Value>().await.map_err(|_| UP)?;
-            if list == Library || (svc == Mdblist && list != Playback) {
+            if svc == Mdblist && list != Playback {
                 let mut found = false;
                 for k in ["movies", "shows", "anime", "seasons", "episodes"] {
                     if v.get(k).is_none() {
@@ -254,7 +271,13 @@ impl Remote {
                 }
             } else {
                 for row in array(&v)? {
-                    out.row(list, target, row)?;
+                    if svc == Simkl && list == Playback {
+                        let mut session = row.clone();
+                        self.simkl_runtime(&mut session).await;
+                        out.row(list, target, &session)?;
+                    } else {
+                        out.row(list, target, row)?;
+                    }
                 }
                 if let Some(n) = headers.get("x-pagination-page-count")
                     && page < n.to_str().map_err(|_| UP)?.parse::<i32>().map_err(|_| UP)?
@@ -276,28 +299,7 @@ impl Remote {
         };
         let svc = self.cfg.service;
         if svc == Simkl && (f.history || f.favourites || f.ratings) {
-            let mut cache = self.cache.lock().await;
-            let signal = self
-                .execute(self.request("/sync/activities", None))
-                .await?
-                .json::<Value>()
-                .await
-                .map_err(|_| UP)?;
-            if !signal.is_object() || signal["all"].is_null() {
-                return Err(UP);
-            }
-            if let Some((_, saved)) = cache.as_ref().filter(|(s, _)| s == &signal) {
-                out = saved.clone()
-            } else {
-                self.pages(
-                    &mut out,
-                    Library,
-                    "",
-                    "/sync/all-items?extended=full&episode_watched_at=yes",
-                )
-                .await?;
-                *cache = Some((signal, out.clone()));
-            }
+            self.simkl_library(&mut out).await?;
         }
         for (enabled, list) in [
             (f.progress, Playback),
@@ -310,6 +312,7 @@ impl Remote {
             }
             let (path, targets): (&str, &[&str]) = match (svc, list) {
                 (Wetrakr, Playback) => ("/sync/tracking/playing", &["movies", "episodes"]),
+                (Trakt, Playback) => ("/sync/playback?extended=full", &[""]),
                 (_, Playback) => ("/sync/playback", &[""]),
                 (Simkl, _) => continue,
                 (Trakt, History) => ("/sync/watched", &["movies", "shows"]),

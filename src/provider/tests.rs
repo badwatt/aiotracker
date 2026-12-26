@@ -30,10 +30,13 @@ async fn providers_round_trip_and_fail_closed() {
  if service==Mdblist{assert!(uri.query().unwrap().contains("apikey=secret"))}else{assert_eq!(headers["authorization"],"Bearer secret");assert_eq!(headers[format!("{}-api-key",service.key())],"client");}
  let p=uri.path();if !bytes.is_empty(){log.lock().await.push((p.to_string(),serde_json::from_slice::<Value>(&bytes).unwrap()));return Ok(Json(json!({"not_found":{"movies":[]}})))}
  if bad.load(Ordering::SeqCst) && (p.contains("planning")||p.contains("watchlist")||p.contains("activities")){return Err(StatusCode::TOO_MANY_REQUESTS)}
- let movie=json!({"ids":{"imdb":"tt123"}});let show=json!({"ids":{"imdb":"tt456"}});let episodes=json!([{"number":2,"episodes":[{"number":7,"watched_at":"2025-01-01T00:00:00Z"}]}]);
+ let movie=json!({"ids":{"imdb":"tt123","simkl":1}});let show=json!({"ids":{"imdb":"tt456","simkl":2}});let episodes=json!([{"number":2,"episodes":[{"number":7,"watched_at":"2025-01-01T00:00:00Z"}]}]);
  Ok(Json(match p{
  "/sync/activities"=>json!({"all":"v1"}),"/sync/all-items"=>json!({"movies":[{"movie":movie,"status":"plantowatch","user_rating":8}],"shows":[{"show":show,"status":"watching","seasons":episodes}]}),
- "/sync/playback"=>json!([{"movie":movie,"progress":35}]),"/sync/tracking/playing/movies"=>json!([{"ids":movie["ids"],"playback":{"progress_percent":35}}]),
+ "/sync/playback" if service==Simkl=>json!([{"movie":movie,"progress":35}]),
+ "/movies/1"=>json!({"runtime":100}),
+ "/sync/playback" if service==Trakt=>{assert!(uri.query().unwrap().contains("extended=full"));json!([{"movie":{"ids":movie["ids"],"runtime":100},"progress":35}])},
+ "/sync/playback"=>json!([{"movie":movie,"progress":35,"runtime":100}]),"/sync/tracking/playing/movies"=>json!([{"ids":movie["ids"],"playback":{"progress_percent":35,"runtime_seconds":6000}}]),
  "/sync/watched/shows"=>json!([{"show":show,"seasons":episodes}]),"/sync/tracking/watched/episodes"=>json!([{"show":show,"season_number":2,"number":7,"watched_at":"2025-01-01T00:00:00Z"}]),"/sync/watched"=>json!({"movies":[],"episodes":[{"episode":{"season":2,"number":7,"show":show},"last_watched_at":"2025-01-01T00:00:00Z"}]}),
  "/sync/watchlist/movies"=>json!([{"movie":movie}]),"/sync/tracking/planning/movies"=>json!([movie]),"/watchlist/items"=>json!({"movies":[movie],"shows":[]}),
  "/sync/ratings/movies" if service==Wetrakr=>json!([{"ids":movie["ids"],"interactions":{"user":{"rating":{"rating":8}}}}]),"/sync/ratings/movies"=>json!([{"movie":movie,"rating":8}]),"/sync/ratings"=>json!({"movies":[{"movie":movie,"rating":8}]}),_=>json!([])}))
@@ -51,7 +54,9 @@ async fn providers_round_trip_and_fail_closed() {
         assert_eq!(data.watched.unwrap()["episodes"][0], "tt456:2:7");
         assert_eq!(data.watchlist.unwrap()[0]["metaId"], "tt123");
         assert_eq!(data.ratings.unwrap()[0]["rating"], 8);
-        assert!(data.items.iter().any(|r| r["progressPercent"] == 35.0));
+        assert!(data.items.iter().any(|r| r["progressPercent"] == 35.0
+            && r["durationMs"] == 6000000
+            && r["positionMs"] == 2100000));
         assert!(
             data.items
                 .iter()
@@ -81,6 +86,22 @@ async fn providers_round_trip_and_fail_closed() {
             log[3].1["shows"][0]["seasons"][0]["episodes"][0]["number"],
             7
         );
+        drop(log);
+        for name in ["unwatchlisted", "unrated", "unplayed"] {
+            let event: Event =
+                serde_json::from_value(json!({"id":"b","at":321,"event":name,"metaId":"tt123"}))
+                    .unwrap();
+            let result = remote.send("movie", &event).await;
+            if service == Simkl && name != "unrated" {
+                assert_eq!(result, Err(StatusCode::UNPROCESSABLE_ENTITY));
+                continue;
+            }
+            result.unwrap();
+            let entries = writes.lock().await;
+            let (path, body) = entries.last().unwrap();
+            assert!(path.ends_with("/remove") || path.ends_with("/remove/all"));
+            assert_eq!(body["movies"][0]["ids"]["imdb"], "tt123");
+        }
         fail.store(true, Ordering::SeqCst);
         assert!(matches!(
             remote.read().await,

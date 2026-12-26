@@ -45,7 +45,7 @@ pub struct Remote {
     cfg: Config,
     http: Client,
     base: String,
-    cache: Mutex<Option<(Value, Snapshot)>>,
+    cache: Mutex<Option<import::SimklCache>>,
 }
 impl Remote {
     pub fn new(cfg: Config) -> std::result::Result<Self, &'static str> {
@@ -287,7 +287,7 @@ impl Tracker for Remote {
             ""
         };
         self.write(&format!("{path}{suffix}"), body).await?;
-        *self.cache.lock().await = None;
+        // Keep Simkl's watermark after writes: /activities signals the resulting delta.
         Ok(())
     }
 }
