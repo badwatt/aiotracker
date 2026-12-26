@@ -60,7 +60,7 @@ Solo `REGISTRATION_ENABLED=true` permite altas públicas. La UI no usa cookies; 
 
 - Un `404` en `/` es normal en headless. Comprueba `GET /<token>/manifest.json` y `GET /<token>/watch_state/pull.json` en privado. `401/403`: revisa permisos y caducidad; `429`: límite del proveedor; `502`: error remoto o formato inesperado. Una lectura fallida no devuelve una biblioteca vacía.
 - Se admiten IMDb y, como alternativa, TMDB y TVDB. Sin conversión de numeración absoluta de anime ni de IDs internos del proveedor. Los episodios necesitan temporada y número. Los títulos sin ID compatible pueden no aparecer.
-- El pull incluye identificadores de vistos y hasta 500 elementos recientes con fecha o progreso. `since` evita reenviar bloques sin cambios. Simkl reutiliza su biblioteca en memoria según `/sync/activities`; los demás vuelven a leer las listas paginadas. Las bibliotecas grandes pueden superar el tiempo de espera del cliente. No se anuncian eventos masivos, descartes ni sesiones en directo. Se deduplican entregas correctas por URL e ID durante siete días.
+- El pull incluye identificadores de vistos y hasta 500 elementos recientes con fecha o progreso. `since` evita reenviar bloques sin cambios. Simkl pide todas las temporadas al iniciar (`include_all_episodes=yes`), mantiene el estado en memoria y después usa `date_from`, cambios de valoraciones y conciliación de bajas por ID según [su guía](https://api.simkl.org/guides/sync). Reiniciar o reconfigurar obliga a repetir la carga inicial. Los demás vuelven a leer las listas paginadas. Las bibliotecas grandes pueden superar el tiempo de espera del cliente. Para reanudar en un perfil nuevo AIOStreams necesita la duración o posición absoluta. AIOTracker las envía si el proveedor informa de la duración; en su ausencia el porcentaje por sí solo puede no aparecer. No se anuncian eventos masivos, descartes ni sesiones en directo. Se deduplican entregas correctas por URL e ID durante siete días.
 
 ## Verificación
 
@@ -71,5 +71,18 @@ cargo test --lib -- --nocapture  # imprime cuatro respuestas sintéticas
 ```
 
 Pruebas locales: servidores HTTP simulados para los cuatro proveedores (incluido un 429), rutas HTTP del addon, SQLite, permisos y ejecución headless. Las cuatro respuestas sintéticas pasaron `PlaybackStateSchema` de [AIOStreams 02fe7e4](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/core/src/watch-state/handoff/pull.ts#L44-L102). El [servidor de la app](https://github.com/Viren070/AIOStreams/blob/02fe7e49b8d917934e3c99035c3d3bfc8977ee1d/packages/server/src/routes/jellyfin/web.ts#L171-L206) separa los contadores de historial de las sesiones activas. Referencia funcional: [Nuvio TV y su integración de Trakt](https://github.com/NuvioMedia/NuvioTV/blob/6e98d46d8eb6b6ab3b857574a066866f67b7d6d4/app/src/main/java/com/nuvio/tv/data/remote/api/TraktApi.kt). [Mediciones del contenedor](BENCHMARK.md).
+
+### Prueba de importación nativa sin credenciales
+
+`tests/aiostreams.cjs` ejecuta la lógica real `importState`, el repositorio `WatchStateRepository` y su consulta `historyCounts` sobre SQLite en memoria. Comprueba favoritos, episodios, progreso y notas de los cuatro servicios, y la sustitución de un favorito y eliminación de un visto y una nota en dos pulls sucesivos de Simkl. Se simulan las API externas, la resolución de alias, la configuración y los servicios auxiliares; no se arranca la app gráfica. El test ejecuta código de la revisión indicada: usa un checkout de confianza. Node 24, TypeScript y Zod solo se necesitan para esta prueba, no para el servidor.
+
+```sh
+mkdir -p .research
+git clone https://github.com/Viren070/AIOStreams.git .research/aio
+git -C .research/aio checkout 02fe7e49b8d917934e3c99035c3d3bfc8977ee1d
+npm install --prefix .research --ignore-scripts typescript@5 zod@4
+cargo test --locked --lib -- --nocapture > .research/fixtures
+NODE_PATH="$PWD/.research/node_modules" node tests/aiostreams.cjs .research/aio < .research/fixtures
+```
 
 **Pendiente con cuentas reales:** para cada proveedor, usar un perfil de prueba, añadir un pendiente, ver un episodio y pausar otro a mitad. Verificar título en Favourites, fecha y contadores en Activity y porcentaje en Continue Watching. Después añadir un favorito, marcar visto y valorar desde la app; comprobar los cambios en el proveedor y que una segunda sincronización no duplique reproducciones. No se ha ejecutado una sesión real de AIOStreams ni se han validado permisos, cuotas o respuestas de cuentas privadas.
