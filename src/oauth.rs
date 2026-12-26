@@ -311,7 +311,7 @@ impl App<Remote> {
                     refresh,
                     expires: if cfg.token.is_empty() { 0 } else { u64::MAX },
                 };
-                db.execute("INSERT INTO oauth(binding,tokens,owner) VALUES(?,?,'headless') ON CONFLICT(owner) DO UPDATE SET binding=excluded.binding,tokens=excluded.tokens",params![binding,serde_json::to_string(&tokens)?])?;
+                db.execute("INSERT INTO oauth(binding,tokens,owner) VALUES(?,?,'headless') ON CONFLICT(binding) DO UPDATE SET tokens=excluded.tokens",params![binding,serde_json::to_string(&tokens)?])?;
                 tokens
             }
         };

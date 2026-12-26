@@ -43,7 +43,8 @@ struct Page {
     email: String,
     manifest: String,
     connected: String,
-    providers: Vec<(String, String, bool, bool)>,
+    connections: Vec<(String, String, bool)>,
+    providers: Vec<(String, String, bool, bool, bool)>,
     users: Vec<String>,
     legacy: Vec<String>,
     admin: bool,
@@ -134,7 +135,31 @@ pub async fn router(
         let db = app.db.lock().await;
         db.execute_batch("CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
         CREATE TRIGGER IF NOT EXISTS remove_oauth AFTER DELETE ON users BEGIN DELETE FROM oauth WHERE owner=old.access; END;")?;
-        let mut stmt = db.prepare("SELECT manifest,config,tokens FROM users LEFT JOIN oauth ON owner=access WHERE config IS NOT NULL")?;
+        let legacy: Vec<(String, String)> = {
+            let mut stmt =
+                db.prepare("SELECT access,config FROM users WHERE config IS NOT NULL")?;
+            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (access, json) in legacy {
+            if let Ok(cfg) = serde_json::from_str::<Config>(&json) {
+                db.execute(
+                    "INSERT OR IGNORE INTO connections(access,service,config,binding) VALUES(?,?,?,?)",
+                    params![access, cfg.service.key(), json, cfg.token],
+                )?;
+                db.execute(
+                    "INSERT OR IGNORE INTO active_trackers(access,service) VALUES(?,?)",
+                    params![access, cfg.service.key()],
+                )?;
+                db.execute("UPDATE users SET config=NULL WHERE access=?", [&access])?;
+            }
+        }
+        let mut stmt = db.prepare(
+            "SELECT u.manifest,c.config,o.tokens FROM users u
+             JOIN active_trackers a ON a.access=u.access
+             JOIN connections c ON c.access=u.access AND c.service=a.service
+             LEFT JOIN oauth o ON o.binding=c.binding AND o.owner=u.access",
+        )?;
         stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -299,6 +324,7 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/forgot", get(forgot_page).post(auth::forgot))
         .route("/reset", get(auth::reset_form).post(auth::reset))
         .route("/admin", post(manage))
+        .route("/select", post(select_provider))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));
     if web.registration {
@@ -355,34 +381,65 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
     page.verified = user.verified;
     page.message = message.into();
     let db = w.app.db.lock().await;
-    let (manifest, data): (String, Option<String>) = db
+    let manifest: String = db
         .query_row(
-            "SELECT manifest,config FROM users WHERE access=?",
-            [user.access],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            "SELECT manifest FROM users WHERE access=?",
+            [&user.access],
+            |r| r.get(0),
         )
         .map_err(|_| INTERNAL)?;
-    if let Some(data) = data {
-        let cfg: Config = serde_json::from_str(&data).map_err(|_| INTERNAL)?;
-        page.connected = cfg.service.key().into();
-        page.manifest = format!("{}/{manifest}/manifest.json", w.base);
-        page.settings = Some(cfg.features);
-        page.fav = cfg.features.favourites;
-        page.hist = cfg.features.history;
-        page.prog = cfg.features.progress;
-        page.rate = cfg.features.ratings;
+    let active: Option<String> = db
+        .query_row(
+            "SELECT service FROM active_trackers WHERE access=?",
+            [&user.access],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| INTERNAL)?;
+    let mut configs: HashMap<String, Config> = HashMap::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT service,config FROM connections WHERE access=?")
+            .map_err(|_| INTERNAL)?;
+        for row in stmt
+            .query_map([&user.access], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|_| INTERNAL)?
+        {
+            let (service, json) = row.map_err(|_| INTERNAL)?;
+            let cfg: Config = serde_json::from_str(&json).map_err(|_| INTERNAL)?;
+            configs.insert(service, cfg);
+        }
     }
-    for (key, name) in [
+    let names = [
         ("trakt", "Trakt"),
         ("wetrakr", "WeTrakr"),
         ("simkl", "Simkl"),
         ("mdblist", "MDBList"),
-    ] {
+    ];
+    for (key, name) in names {
+        let connected = configs.contains_key(key);
+        let is_active = active.as_deref() == Some(key) && connected;
+        if is_active {
+            let cfg = &configs[key];
+            page.connected = key.into();
+            page.manifest = format!("{}/{manifest}/manifest.json", w.base);
+            page.settings = Some(cfg.features);
+            page.fav = cfg.features.favourites;
+            page.hist = cfg.features.history;
+            page.prog = cfg.features.progress;
+            page.rate = cfg.features.ratings;
+        }
+        if connected {
+            page.connections.push((key.into(), name.into(), is_active));
+        }
         page.providers.push((
             key.into(),
             name.into(),
             w.clients.contains_key(key),
-            page.connected == key,
+            is_active,
+            connected,
         ));
     }
     if page.admin {
@@ -524,7 +581,7 @@ async fn start(
 
     let authorization = info.authorization(&state, &verifier)?;
     let mut pending = w.pending.lock().await;
-    pending.retain(|_, p| p.created.elapsed().as_secs() < 600 && p.access != access);
+    pending.retain(|_, p| p.created.elapsed().as_secs() < 600);
     pending.insert(
         state,
         Pending {
@@ -629,6 +686,16 @@ async fn save(
     tokens: Tokens,
 ) -> Result<()> {
     let access = user.access.clone();
+    let service = cfg.service;
+    let binding = cfg.token.clone();
+    let json = serde_json::to_string(&cfg).map_err(|_| INTERNAL)?;
+    let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
+    tracker.session = Some(Session {
+        info,
+        tokens: Mutex::new(tokens.clone()),
+        binding: binding.clone(),
+        app: Arc::downgrade(&w.app),
+    });
     let mut accounts = w.app.accounts.write().await;
     let mut connection = w.app.db.lock().await;
     let db = connection.transaction().map_err(|_| INTERNAL)?;
@@ -641,31 +708,38 @@ async fn save(
         .optional()
         .map_err(|_| INTERNAL)?
         .ok_or(StatusCode::FORBIDDEN)?;
-    let json = serde_json::to_string(&cfg).map_err(|_| INTERNAL)?;
-    let binding = cfg.token.clone();
-    let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
-    db.execute("DELETE FROM oauth WHERE owner=?", [&access])
+    let previous: Option<String> = db
+        .query_row(
+            "SELECT binding FROM connections WHERE access=? AND service=?",
+            params![access, service.key()],
+            |r| r.get(0),
+        )
+        .optional()
         .map_err(|_| INTERNAL)?;
-    {
+    db.execute(
+        "INSERT INTO oauth(binding,owner,tokens) VALUES(?,?,?) ON CONFLICT(binding) DO UPDATE SET owner=excluded.owner,tokens=excluded.tokens",
+        params![
+            binding,
+            access,
+            serde_json::to_string(&tokens).map_err(|_| INTERNAL)?
+        ],
+    )
+    .map_err(|_| INTERNAL)?;
+    db.execute(
+        "INSERT INTO connections(access,service,config,binding) VALUES(?,?,?,?) ON CONFLICT(access,service) DO UPDATE SET config=excluded.config,binding=excluded.binding",
+        params![access, service.key(), json, binding],
+    )
+    .map_err(|_| INTERNAL)?;
+    if let Some(previous) = previous.filter(|b| b != &binding) {
         db.execute(
-            "INSERT INTO oauth(binding,owner,tokens) VALUES(?,?,?)",
-            params![
-                binding,
-                access,
-                serde_json::to_string(&tokens).map_err(|_| INTERNAL)?
-            ],
+            "DELETE FROM oauth WHERE binding=? AND owner=?",
+            params![previous, access],
         )
         .map_err(|_| INTERNAL)?;
-        tracker.session = Some(Session {
-            info,
-            tokens: Mutex::new(tokens),
-            binding,
-            app: Arc::downgrade(&w.app),
-        });
     }
     db.execute(
-        "UPDATE users SET config=? WHERE access=?",
-        params![json, access],
+        "INSERT INTO active_trackers(access,service) VALUES(?,?) ON CONFLICT(access) DO UPDATE SET service=excluded.service",
+        params![access, service.key()],
     )
     .map_err(|_| INTERNAL)?;
     db.commit().map_err(|_| INTERNAL)?;
@@ -678,4 +752,71 @@ async fn save(
     );
 
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct Selection {
+    service: String,
+}
+async fn select_provider(
+    State(w): State<Arc<Web>>,
+    headers: HeaderMap,
+    Form(f): Form<Selection>,
+) -> Result<Response> {
+    let user = w.user(&headers).await?;
+    let service: provider::Service = f.service.parse().map_err(|_| BAD)?;
+    let access = user.access.clone();
+    let name = service.key();
+    {
+        let mut accounts = w.app.accounts.write().await;
+        let mut connection = w.app.db.lock().await;
+        let tx = connection.transaction().map_err(|_| INTERNAL)?;
+        let manifest: String = tx
+            .query_row(
+                "SELECT manifest FROM users JOIN sessions USING(access) WHERE access=? AND id=? AND expires>unixepoch()",
+                params![access, user.session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| INTERNAL)?
+            .ok_or(StatusCode::FORBIDDEN)?;
+        let (json, raw_tokens): (String, String) = tx
+            .query_row(
+                "SELECT c.config,o.tokens FROM connections c JOIN oauth o ON o.binding=c.binding AND o.owner=c.access WHERE c.access=? AND c.service=?",
+                params![access, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| INTERNAL)?
+            .ok_or(BAD)?;
+        let cfg: Config = serde_json::from_str(&json).map_err(|_| INTERNAL)?;
+        let tokens: Tokens = serde_json::from_str(&raw_tokens).map_err(|_| INTERNAL)?;
+        let binding = cfg.token.clone();
+        let info = ClientInfo::new(
+            cfg.service,
+            cfg.client_id.clone(),
+            format!("{}/oauth/callback/{}", w.base, cfg.service.key()),
+        );
+        let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
+        tracker.session = Some(Session {
+            info,
+            tokens: Mutex::new(tokens),
+            binding,
+            app: Arc::downgrade(&w.app),
+        });
+        tx.execute(
+            "INSERT INTO active_trackers(access,service) VALUES(?,?) ON CONFLICT(access) DO UPDATE SET service=excluded.service",
+            params![access, name],
+        )
+        .map_err(|_| INTERNAL)?;
+        tx.commit().map_err(|_| INTERNAL)?;
+        accounts.insert(
+            digest(&manifest),
+            Arc::new(Account {
+                tracker,
+                write_lock: Mutex::new(()),
+            }),
+        );
+    }
+    dashboard(&w, user, &format!("Servicio activo cambiado a {}.", name)).await
 }

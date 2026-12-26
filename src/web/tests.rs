@@ -1151,3 +1151,179 @@ async fn token_exchange_sends_a_user_agent() {
     let ua = seen.lock().unwrap().clone();
     assert!(!ua.is_empty(), "the token exchange must send a User-Agent");
 }
+
+#[tokio::test]
+async fn connect_multiple_trackers_and_select_active() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let exchange = listen(Router::new().route(
+        "/token",
+        post(|| async {
+            Json(json!({"access_token":"access","refresh_token":"refresh","expires_in":3600}))
+        }),
+    ))
+    .await;
+    let mut clients = HashMap::new();
+    for service in [Trakt, Wetrakr] {
+        let mut info = ClientInfo::new(
+            service,
+            "client".into(),
+            format!("{base}/oauth/callback/{}", service.key()),
+        );
+        info.test_url = Some(format!("{exchange}/token"));
+        clients.insert(service.key().to_string(), info);
+    }
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients,
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    let login_response = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(login_response.status(), 303);
+    let cookie = cookie_pair(&login_response);
+    for service in ["trakt", "wetrakr"] {
+        let start = http
+            .post(format!("{site}/oauth/start"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(&[("service", service), ("history", "on")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(start.status(), 303);
+        let location = reqwest::Url::parse(start.headers()["location"].to_str().unwrap()).unwrap();
+        let state = location
+            .query_pairs()
+            .into_owned()
+            .find_map(|(k, v)| (k == "state").then_some(v))
+            .unwrap();
+        let callback = http
+            .get(format!("{site}/oauth/callback/{service}"))
+            .query(&[("state", state.as_str()), ("code", "one-time")])
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(callback.status(), 303);
+    }
+    let manifest: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT manifest FROM users JOIN logins USING(access) WHERE email=?",
+            [ADMIN_EMAIL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "wetrakr"
+    );
+    {
+        let db = app.db.lock().await;
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM connections", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.query_row("SELECT service FROM active_trackers", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "wetrakr"
+        );
+    }
+    let select = http
+        .post(format!("{site}/select"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&[("service", "trakt")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(select.status(), 200);
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "trakt"
+    );
+    let db = app.db.lock().await;
+    assert_eq!(
+        db.query_row("SELECT service FROM active_trackers", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "trakt"
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM oauth", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn legacy_single_tracker_migrates_to_connections() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
+        CREATE TABLE oauth(binding TEXT PRIMARY KEY,tokens TEXT NOT NULL,owner TEXT UNIQUE NOT NULL);
+        CREATE TRIGGER remove_oauth AFTER DELETE ON users BEGIN DELETE FROM oauth WHERE owner=old.access; END;",
+    )
+    .unwrap();
+    let cfg = json!({
+        "service":"mdblist","client_id":"client","token":"binding",
+        "features":{"history":true,"progress":true,"favourites":true,"ratings":true}
+    });
+    let tokens = json!({"access":"access","refresh":"refresh","expires":9999999999u64});
+    db.execute(
+        "INSERT INTO users VALUES('legacy','access','legacy-manifest',?)",
+        [cfg.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO oauth VALUES('binding',?,'access')",
+        [tokens.to_string()],
+    )
+    .unwrap();
+    let app = App::new(db).unwrap();
+    init_app(&app, "https://tracker.example", false).await;
+    assert_eq!(
+        app.account("legacy-manifest").await.unwrap().tracker.name(),
+        "mdblist"
+    );
+    let db = app.db.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT service FROM active_trackers WHERE access='access'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "mdblist"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM connections WHERE access='access'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert!(
+        db.query_row("SELECT config FROM users WHERE access='access'", [], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .unwrap()
+        .is_none()
+    );
+}

@@ -115,8 +115,42 @@ fn digest(s: &str) -> String {
 }
 impl<T: Tracker> App<T> {
     pub fn new(db: Connection) -> rusqlite::Result<Arc<Self>> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event)); CREATE INDEX IF NOT EXISTS expiry ON delivered(created);
-        CREATE TABLE IF NOT EXISTS oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT UNIQUE NOT NULL);")?;
+        let oauth_schema: Option<String> = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='oauth'",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        match oauth_schema.as_deref() {
+            Some(sql) if sql.to_ascii_uppercase().contains("UNIQUE") => {
+                db.execute_batch(
+                    "DROP TRIGGER IF EXISTS remove_oauth;
+                    ALTER TABLE oauth RENAME TO oauth_legacy;
+                    CREATE TABLE oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT NOT NULL);
+                    INSERT INTO oauth(binding,tokens,owner) SELECT binding,tokens,owner FROM oauth_legacy;
+                    DROP TABLE oauth_legacy;",
+                )?;
+            }
+            None => {
+                db.execute_batch(
+                    "CREATE TABLE oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT NOT NULL);",
+                )?;
+            }
+            _ => {}
+        }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event));
+            CREATE INDEX IF NOT EXISTS expiry ON delivered(created);
+            CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
+            CREATE TABLE IF NOT EXISTS connections(access TEXT NOT NULL, service TEXT NOT NULL, config TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, PRIMARY KEY(access,service));
+            CREATE TABLE IF NOT EXISTS active_trackers(access TEXT PRIMARY KEY, service TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS remove_connections AFTER DELETE ON users BEGIN
+              DELETE FROM oauth WHERE owner=old.access;
+              DELETE FROM connections WHERE access=old.access;
+              DELETE FROM active_trackers WHERE access=old.access;
+            END;",
+        )?;
         Ok(Arc::new(Self {
             db: Mutex::new(db),
             accounts: Default::default(),

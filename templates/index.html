@@ -54,8 +54,11 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 {% else %}
 {% if !verified && smtp %}<section class="verify"><p>Tu correo aún no está verificado. Verifícalo para poder recuperar tu contraseña si la olvidas.</p><form method="post" action="/verify"><button>Verificar email</button></form></section>{% endif %}
 <h1>Tu conexión</h1>
-{% if !manifest.is_empty() %}<p>Servicio conectado: <strong>{{ connected }}</strong>. Copia esta URL privada en AIOStreams.</p><code>{{ manifest }}</code>
-{% else %}<p>Elige qué sincronizar y autoriza el acceso en la web del servicio.</p>{% endif %}
+{% if !connections.is_empty() %}<section class="connections"><h2>Trackers conectados</h2>
+{% for (key, name, active) in connections %}<div class="row connection-row"><span><strong>{{ name }}</strong>{% if active %} <span class="badge">En uso</span>{% endif %}</span>{% if !active %}<form method="post" action="/select"><input type="hidden" name="service" value="{{ key }}"><button>Usar {{ name }}</button></form>{% endif %}</div>{% endfor %}
+</section>{% endif %}
+{% if !manifest.is_empty() %}<p>Servicio activo: <strong>{{ connected }}</strong>. Copia esta URL privada en AIOStreams.</p><code>{{ manifest }}</code>
+{% else %}<p>Conecta un servicio y autoriza el acceso en su web.</p>{% endif %}
 <form method="post" action="/oauth/start" class="layout">
 <fieldset class="options"><legend>Qué sincronizar</legend>
 <label><input name="favourites" type="checkbox"{% if fav %} checked{% endif %}>Favoritos</label>
@@ -63,8 +66,8 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 <label><input name="progress" type="checkbox"{% if prog %} checked{% endif %}>Continuar viendo</label>
 <label><input name="ratings" type="checkbox"{% if rate %} checked{% endif %}>Valoraciones</label></fieldset>
 <fieldset class="services"><legend>Servicios</legend>
-{% for (key, name, enabled, active) in providers %}<button name="service" value="{{ key }}"{% if !enabled %} disabled{% endif %}><span>{% if !enabled %}{{ name }} · No disponible{% else if active %}Reconectar {{ name }}{% else %}Conectar {{ name }}{% endif %}</span><span aria-hidden="true">↗</span></button>{% endfor %}
-<small>Al autorizar, se guardan las opciones y se sustituye la conexión anterior. Solo el administrador puede habilitar servicios.</small></fieldset></form>
+{% for (key, name, enabled, active, connected) in providers %}<button name="service" value="{{ key }}"{% if !enabled %} disabled{% endif %}><span>{% if !enabled %}{{ name }} · No disponible{% else if connected %}Reconectar {{ name }}{% else %}Conectar {{ name }}{% endif %}</span><span aria-hidden="true">↗</span></button>{% endfor %}
+<small>Puedes conectar varios servicios; solo se usa el que marques como En uso. Reconectar un servicio actualiza su conexión sin borrar los demás. Solo el administrador puede habilitar servicios.</small></fieldset></form>
 {% if admin %}<details class="foot"><summary>Administrar usuarios</summary>
 <form class="stack" method="post" action="/admin"><input type="hidden" name="action" value="invite">
 <label>Correo de invitación<input type="email" name="email" required autocomplete="off"></label>
