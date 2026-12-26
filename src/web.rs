@@ -44,7 +44,6 @@ struct Page {
     email: String,
     manifest: String,
     connected: String,
-    connections: Vec<(String, String, bool)>,
     providers: Vec<(String, String, bool, bool, bool)>,
     users: Vec<String>,
     legacy: Vec<String>,
@@ -355,7 +354,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-pPR32Yh4VNipCl/xuVBrP9lMkwczP3GoNGKafny6GmE='; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
@@ -441,16 +440,13 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
         let is_active = active.as_deref() == Some(key) && connected;
         if is_active {
             let cfg = &configs[key];
-            page.connected = key.into();
+            page.connected = name.into();
             page.manifest = format!("{}/{manifest}/manifest.json", w.base);
             page.settings = Some(cfg.features);
             page.fav = cfg.features.favourites;
             page.hist = cfg.features.history;
             page.prog = cfg.features.progress;
             page.rate = cfg.features.ratings;
-        }
-        if connected {
-            page.connections.push((key.into(), name.into(), is_active));
         }
         page.providers.push((
             key.into(),

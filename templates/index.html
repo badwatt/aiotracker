@@ -5,10 +5,97 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% if view == "dashboard" %}Conexiones{% else %}Acceso{% endif %} · AIOTracker</title>
 <style>
-:root{color-scheme:dark;--lime:#c0f479;--muted:#b0bab6;--line:#37423e;background:#111714;color:#f4f7ef;font:100%/1.5 system-ui,sans-serif;accent-color:var(--lime)}
-*{box-sizing:border-box}body{max-width:66rem;margin:auto;padding:0 clamp(1.25rem,5vw,4rem)}
-header,.row,.account,.profile{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}header{padding:1.6rem 0;border-bottom:1px solid var(--line)}.brand{font-size:1.35rem;font-weight:800;letter-spacing:-.05em;display:flex;align-items:center;gap:.65rem}.mark{width:1.55rem;aspect-ratio:1;border:3px solid var(--lime);border-radius:50%;display:grid;place-items:center;border-top-color:transparent;transform:rotate(35deg)}.mark:after{content:'';width:.55rem;aspect-ratio:1;background:var(--lime);border-radius:50%}
-main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,12vh,9rem) auto 4rem}h1,h2{line-height:1.12;letter-spacing:-.04em;margin:0 0 1rem}h1{font-size:clamp(2rem,5vw,2.7rem)}h2,legend{font-weight:650;font-size:1.2rem}p,small,.account{color:var(--muted)}p{margin:0 0 1.5rem}a,.link{color:var(--lime);text-underline-offset:.25rem}.link{background:none;border:0;padding:0;font:inherit;cursor:pointer;text-decoration:underline}label{display:block;font-weight:550}input,button,select{font:inherit}input:not([type=checkbox]),select{width:100%;display:block;padding:.8rem;margin-top:.4rem;border:1px solid #53615a;background:#19221d;color:inherit;border-radius:.5rem}button:not(.link){cursor:pointer;border:none;background:var(--lime);color:#15200f;font-weight:700;border-radius:.5rem;padding:.8rem 1rem}button:not(.link):hover{background:#d7ffa3}button:disabled,button:disabled:hover{opacity:.55;cursor:not-allowed;background:#334138;color:white}:focus-visible{outline:3px solid #a4d8ff;outline-offset:4px}.stack{display:grid;gap:1.25rem}.foot{border-top:1px solid var(--line);margin-top:2rem;padding-top:1.25rem}output{display:block;border-left:3px solid var(--lime);background:#223023;padding:.85rem 1rem;margin-bottom:1.4rem;overflow-wrap:anywhere}fieldset{border:0;min-width:0;margin:0;padding:0}legend{padding:0 0 .75rem}.layout{display:grid;grid-template-columns:1fr 1.15fr;gap:clamp(2rem,7vw,5rem);margin-block:2rem}.options label,.row{border-bottom:1px solid var(--line);padding:.9rem 0}input[type=checkbox]{width:1.15rem;height:1.15rem;vertical-align:middle;margin:0 .4rem 0 0}.services button{display:flex;justify-content:space-between;width:100%;margin-bottom:.75rem;text-align:left;gap:1rem}code{display:block;user-select:all;overflow-wrap:anywhere;padding:1rem;background:#202c25;color:var(--lime);border-radius:.5rem;margin-block:.6rem}summary{cursor:pointer;font-weight:650}details{margin-top:1rem}details form{margin-top:1.25rem;max-width:28rem}.account,.row{overflow-wrap:anywhere}.row button.link{color:#ffb3a5}small{display:block}.row form{margin:0}.profile{gap:.75rem;font-size:.9rem}.badge{padding:.25rem .6rem;border-radius:999px;background:#203a27;color:var(--lime);font-size:.8rem}.badge.warn{background:#3d2d18;color:#ffd28a}.verify{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;border:1px solid #6b532b;background:#2c2417;padding:1rem 1.2rem;margin-bottom:2rem;border-radius:.5rem}.verify p{margin:0;color:#ffe3b4}.verify form{margin:0}.verify button{white-space:nowrap}@media(max-width:42rem){.layout{grid-template-columns:1fr}.account{width:100%;font-size:.875rem}.auth{margin-top:3rem}}
+:root{
+  color-scheme:dark;--lime:#c0f479;--muted:#b0bab6;--line:#37423e;--panel:#19221d;
+  background:#111714;color:#f4f7ef;font:100%/1.5 system-ui,sans-serif;accent-color:var(--lime)
+}
+*{box-sizing:border-box}
+body{max-width:66rem;margin:auto;padding:0 clamp(1rem,5vw,4rem);overflow-wrap:anywhere}
+header,.brand,.profile,.row,.actions,.verify,.channel,.options label,.tools>summary{
+  display:flex;align-items:center;gap:.75rem
+}
+header,.profile,.row,.actions,.verify{flex-wrap:wrap}
+header,.row,.verify,.tools>summary{justify-content:space-between}
+header{padding:1.35rem 0;border-bottom:1px solid var(--line)}
+.brand{font-size:1.35rem;font-weight:800;letter-spacing:-.05em}
+.mark{width:1.55rem;aspect-ratio:1;border:3px solid var(--lime);border-radius:50%;display:grid;place-items:center;border-top-color:transparent;transform:rotate(35deg)}
+.mark:after{content:'';width:.55rem;aspect-ratio:1;background:var(--lime);border-radius:50%}
+.profile,small,.hint,.link,.badge{font-size:.875rem}
+main{margin:clamp(2rem,6vh,4rem) 0}
+.auth{max-width:24rem;margin:clamp(2.5rem,10vh,7rem) auto}
+h1,h2,legend{line-height:1.18;letter-spacing:-.035em;margin:0;text-wrap:balance}
+h1{font-size:clamp(2rem,5vw,2.55rem)}
+h2,legend{font-size:1.2rem;font-weight:680}
+p,small,.profile,.hint{color:var(--muted)}
+p{margin:.5rem 0 1.5rem;text-wrap:pretty}
+small{display:block}
+a,.link,summary{color:var(--lime);text-underline-offset:.25rem}
+a:hover,.link:hover,summary:hover{text-decoration:underline}
+button,input,select{font:inherit}
+button,summary,input[type=checkbox],.options label,.channel{cursor:pointer}
+button{border:1px solid transparent;border-radius:.55rem;padding:.65rem 1rem;background:var(--lime);color:#15200f;font-weight:680;min-height:44px}
+button:hover{background:#d7ffa3}
+.secondary{background:transparent;color:var(--lime);border-color:#526456;font-size:.9rem}
+.secondary:hover{background:#263628;border-color:var(--lime)}
+.link,.link:hover{background:none;padding:0;color:var(--muted);font-weight:550}
+:focus-visible{outline:3px solid #a4d8ff;outline-offset:3px}
+.stack,.layout,.fields{display:grid;gap:1.15rem;grid-template-columns:minmax(0,1fr)}
+label{display:block;font-size:.94rem;font-weight:550}
+input:not([type=checkbox],[type=hidden]),select{
+  width:100%;display:block;padding:.72rem .85rem;margin-top:.4rem;border:1px solid #53615a;
+  background:var(--panel);color:inherit;border-radius:.5rem;font-size:1rem;font-weight:400
+}
+input[type=checkbox]{width:1.25rem;height:1.25rem;margin:0;flex:none}
+.auth .foot{display:block;border-top:1px solid var(--line);margin-top:1.5rem;padding-top:1.25rem}
+.auth a{font-size:.94rem}
+.auth form a{text-align:center}
+output,.verify,.manifest{display:block;border-radius:.7rem;padding:1rem 1.2rem;background:#202e24;margin-bottom:1.5rem}
+output{border-left:3px solid var(--lime)}
+.verify{display:flex;border:1px solid #6b532b;background:#2c2417}
+.verify p{margin:0;color:#ffe3b4}
+.badge{color:var(--lime);font-weight:600}
+.badge:before{content:"";display:inline-block;width:.46rem;height:.46rem;border-radius:50%;background:currentColor;margin:0 .4rem .1rem 0}
+.warn{color:#ffd28a}
+.manifest{margin-top:1.25rem;border:1px solid #40563e}
+.manifest .badge{margin-left:.45rem;letter-spacing:normal}
+.manifest p{margin:.2rem 0 0;font-size:.92rem}
+.manifest summary{font-size:.9rem;padding:.5rem 0}
+code{display:block;user-select:all;color:var(--lime);padding:.5rem 0}
+.layout{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(2rem,6vw,4rem);margin:2rem 0}
+fieldset,legend{padding:0;border:0;min-width:0;margin:0}
+.row,.options label{min-height:4.15rem;border-bottom:1px solid var(--line);padding:.55rem 0}
+.options label{font-size:1rem;justify-content:space-between;flex-direction:row-reverse}
+.options label:hover{color:var(--lime)}
+.layout .hint{margin:.85rem 0 0}
+.layout .row:last-of-type{border:0}
+.options label:last-of-type{border:0}
+.row button{padding:.45rem .8rem;font-size:.9rem}
+.row .actions{gap:.65rem}
+.tools{border-top:1px solid var(--line)}
+.tools:last-child{border-bottom:1px solid var(--line)}
+.tools>summary{padding:1.2rem 0;color:inherit;font-weight:650;font-size:1.07rem;list-style:none}
+.tools>summary::-webkit-details-marker{display:none}
+.tools>summary:after{content:"";width:.55rem;height:.55rem;border:solid var(--lime);border-width:0 2px 2px 0;transform:rotate(45deg);margin-right:.5rem}
+.tools[open]>summary:after{transform:rotate(225deg)}
+.tools[open]{padding-bottom:1.5rem}
+.tools form.stack{max-width:40rem}
+.channel{min-height:44px;font-size:1rem}
+.fields{padding:.6rem 0 .75rem 2rem;gap:.85rem}
+fieldset:has(.channel):not(:has(:checked, :invalid)) .fields{display:none}
+.tools fieldset{border-bottom:1px solid var(--line);padding-bottom:.5rem}
+.danger,.link.danger{color:#ffb3a5}
+.danger{text-align:right}
+@media(max-width:46rem){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .layout .row,.options label{min-height:3.5rem;padding-block:.35rem}
+  main{margin-block:2rem}
+  header{padding:.9rem 0}
+  .profile{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 .5rem}
+  .profile form{grid-area:1/2/3/3}
+  .fields{padding-left:0}
+  .manifest{padding:1rem}
+  .manifest button,.tools .actions button{width:100%}
+}
 </style>
 </head>
 <body>
@@ -25,7 +112,7 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 <form class="stack" action="/login" method="post">
 <label>Correo electrónico<input type="email" name="email" autocomplete="username" required maxlength="254"></label>
 <label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label>
-<a href="/forgot">He olvidado la contraseña</a><button>Iniciar sesión</button>
+<button>Iniciar sesión</button><a href="/forgot">¿Has olvidado la contraseña?</a>
 </form>
 {% if registration %}<p class="foot">¿No tienes cuenta? <a href="/register">Crear cuenta</a></p>{% endif %}
 {% else if view == "register" %}
@@ -37,11 +124,11 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 <label>Contraseña<input name="password" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>
 <label>Repite la contraseña<input name="confirm" type="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>
 <small>De 15 a 128 caracteres.</small><button>Crear cuenta</button></form>{% endif %}
-<a class="foot" style="display:block" href="/login">Volver al inicio de sesión</a>
+<a class="foot" href="/login">Volver al inicio de sesión</a>
 {% else if view == "forgot" %}
 <h1>Recuperar contraseña</h1><p>Introduce el correo de tu cuenta para recibir un enlace de recuperación.</p>
 <form class="stack" method="post" action="/forgot"><label>Correo electrónico<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button>Enviar enlace</button></form>
-<a class="foot" style="display:block" href="/login">Volver al inicio de sesión</a>
+<a class="foot" href="/login">Volver al inicio de sesión</a>
 {% else if view == "reset" %}
 <h1>Nueva contraseña</h1><p>Usa al menos 15 caracteres.</p>
 <form class="stack" method="post" action="/reset"><input type="hidden" name="token" value="{{ token }}">
@@ -54,43 +141,92 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 {% else %}
 {% if !verified && smtp %}<section class="verify"><p>Tu correo aún no está verificado. Verifícalo para poder recuperar tu contraseña si la olvidas.</p><form method="post" action="/verify"><button>Verificar email</button></form></section>{% endif %}
 <h1>Tu conexión</h1>
-{% if !connections.is_empty() %}<section class="connections"><h2>Trackers conectados</h2>
-{% for (key, name, active) in connections %}<div class="row connection-row"><span><strong>{{ name }}</strong>{% if active %} <span class="badge">En uso</span>{% endif %}</span>{% if !active %}<form method="post" action="/select"><input type="hidden" name="service" value="{{ key }}"><button>Usar {{ name }}</button></form>{% endif %}</div>{% endfor %}
-</section>{% endif %}
-{% if !manifest.is_empty() %}<p>Servicio activo: <strong>{{ connected }}</strong>. Copia esta URL privada en AIOStreams.</p><code>{{ manifest }}</code>
-{% else %}<p>Conecta un servicio y autoriza el acceso en su web.</p>{% endif %}
-<form method="post" action="/oauth/start" class="layout">
+{% if !manifest.is_empty() %}
+<section class="manifest">
+<div class="row">
+<div><h2>{{ connected }} <span class="badge">En uso</span></h2>
+<p>Pega esta URL privada en AIOStreams. No la compartas.</p></div>
+<button id="copy" type="button" aria-live="polite" hidden>Copiar URL</button>
+</div>
+<details><summary>Ver URL privada</summary><code>{{ manifest }}</code></details>
+<script>const copy = document.getElementById('copy');
+const url = document.querySelector('.manifest code');
+copy.hidden = false;
+copy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(url.textContent);
+    copy.textContent = 'URL copiada';
+    setTimeout(() => copy.textContent = 'Copiar URL', 2500);
+  } catch {
+    url.parentElement.open = true;
+    const range = document.createRange();
+    range.selectNodeContents(url);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    copy.textContent = 'Copia la URL seleccionada';
+  }
+});</script>
+</section>
+{% else %}
+<p>Elige qué sincronizar y conecta un tracker. Después podrás copiar tu URL para AIOStreams.</p>
+{% endif %}
+<div class="layout">
+<form method="post" action="/oauth/start" id="connect">
 <fieldset class="options"><legend>Qué sincronizar</legend>
 <label><input name="favourites" type="checkbox"{% if fav %} checked{% endif %}>Favoritos</label>
 <label><input name="history" type="checkbox"{% if hist %} checked{% endif %}>Historial</label>
 <label><input name="progress" type="checkbox"{% if prog %} checked{% endif %}>Continuar viendo</label>
-<label><input name="ratings" type="checkbox"{% if rate %} checked{% endif %}>Valoraciones</label></fieldset>
-<fieldset class="services"><legend>Servicios</legend>
-{% for (key, name, enabled, active, connected) in providers %}<button name="service" value="{{ key }}"{% if !enabled %} disabled{% endif %}><span>{% if !enabled %}{{ name }} · No disponible{% else if connected %}Reconectar {{ name }}{% else %}Conectar {{ name }}{% endif %}</span><span aria-hidden="true">↗</span></button>{% endfor %}
-<small>Puedes conectar varios servicios; solo se usa el que marques como En uso. Reconectar un servicio actualiza su conexión sin borrar los demás. Solo el administrador puede habilitar servicios.</small></fieldset></form>
-<details class="foot"><summary>Notificaciones</summary>
+<label><input name="ratings" type="checkbox"{% if rate %} checked{% endif %}>Valoraciones</label>
+<p class="hint">Las opciones se aplican al conectar o reconectar un tracker.</p>
+</fieldset></form>
+<section><h2>Trackers</h2>
+{% for (key, name, enabled, active, connected) in providers %}
+<div class="row">
+<strong>{{ name }}</strong>
+<div class="actions">
+{% if active %}<span class="badge">En uso</span>
+{% else if connected %}<form method="post" action="/select"><button name="service" value="{{ key }}" aria-label="Usar {{ name }}">Usar</button></form>{% endif %}
+{% if enabled %}
+<button form="connect" name="service" value="{{ key }}" class="{% if connected %}link{% else %}secondary{% endif %}" aria-label="{% if connected %}Reconectar{% else %}Conectar{% endif %} {{ name }}">
+{% if connected %}Reconectar{% else %}Conectar{% endif %} <span aria-hidden="true">↗</span></button>
+{% else if !connected %}<small>No disponible</small>{% endif %}
+</div></div>
+{% endfor %}
+<p class="hint">Puedes conectar varios trackers. Solo uno se sincroniza con AIOStreams a la vez.</p>
+</section></div>
+<details class="tools"{% if message.contains("notificaciones") || message.contains("Notificaciones") %} open{% endif %}>
+<summary>Notificaciones</summary>
 <form class="stack" method="post" action="/notifications">
-<fieldset><legend>Canales de aviso</legend>
-<label><input name="email_enabled" type="checkbox"{% if notify.email_enabled %} checked{% endif %}{% if !smtp %} disabled{% endif %}> Email</label>
-{% if smtp %}<label>Correo para avisos<input name="email" type="email" value="{{ notify.email }}" required maxlength="254"></label>{% else %}<small>El email no está disponible: configura SMTP_HOST y SMTP_FROM en el servidor.</small>{% endif %}
-<label><input name="ntfy_enabled" type="checkbox"{% if notify.ntfy_enabled %} checked{% endif %}> ntfy</label>
-<label>Servidor o URL de ntfy<input name="ntfy_url" type="url" value="{{ notify.ntfy_url }}" placeholder="https://ntfy.sh" maxlength="2048"></label>
-<label>Topic de ntfy<input name="ntfy_topic" type="text" value="{{ notify.ntfy_topic }}" placeholder="mi-tema" maxlength="64" pattern="[A-Za-z0-9_-]+"></label>
-<small>Indica servidor y topic (por ejemplo https://ntfy.sh + mi-tema), o una URL completa en el servidor y deja el topic vacío.</small>
-<label>Token de ntfy (opcional)<input name="ntfy_token" type="password" placeholder="{% if notify.ntfy_token.is_empty() %}Sin token{% else %}Configurado; déjalo en blanco para conservarlo{% endif %}" autocomplete="off" maxlength="512"></label>
-<label><input name="webhook_enabled" type="checkbox"{% if notify.webhook_enabled %} checked{% endif %}> Webhook JSON</label>
-<label>URL del webhook<input name="webhook_url" type="url" value="{{ notify.webhook_url }}" placeholder="https://..." maxlength="2048"></label>
+<small>Recibe avisos si falla la sincronización. Como máximo, uno cada 5 minutos.</small>
+<fieldset>
+<label class="channel"><input name="email_enabled" type="checkbox"{% if notify.email_enabled %} checked{% endif %}{% if !smtp %} disabled{% endif %}> Email</label>
+{% if smtp %}<div class="fields"><label>Correo para avisos<input name="email" type="email" value="{{ notify.email }}" maxlength="254"></label></div>
+{% else %}<small>El administrador debe configurar SMTP para activar el correo.</small>{% endif %}
 </fieldset>
-<button name="action" value="save">Guardar notificaciones</button>
-<button name="action" value="test">Enviar notificación de prueba</button></form>
-<small>La prueba guarda la configuración y se envía a todos los canales activos (email, ntfy y webhook). Se avisa cuando falla la lectura o el envío de eventos al tracker, como máximo una vez cada 5 minutos por cuenta. No se incluyen tokens ni datos privados.</small>
-</details>
-{% if admin %}<details class="foot"><summary>Administrar usuarios</summary>
+<fieldset>
+<label class="channel"><input name="ntfy_enabled" type="checkbox"{% if notify.ntfy_enabled %} checked{% endif %}> ntfy</label>
+<div class="fields">
+<label>Servidor<input name="ntfy_url" type="url" value="{{ notify.ntfy_url }}" placeholder="https://ntfy.sh" maxlength="2048"></label>
+<label>Topic de ntfy<input name="ntfy_topic" value="{{ notify.ntfy_topic }}" placeholder="mi-tema" maxlength="64" pattern="[A-Za-z0-9_\-]+"></label>
+<small>Si la URL ya incluye el topic, deja este campo vacío. Sin servidor se usa ntfy.sh.</small>
+<label>Token de ntfy (opcional)<input name="ntfy_token" type="password" autocomplete="off" maxlength="512"></label>
+{% if !notify.ntfy_token.is_empty() %}<small>Ya hay un token guardado. Deja el campo vacío para conservarlo.</small>{% endif %}
+</div></fieldset>
+<fieldset>
+<label class="channel"><input name="webhook_enabled" type="checkbox"{% if notify.webhook_enabled %} checked{% endif %}> Webhook JSON</label>
+<div class="fields"><label>URL del webhook<input name="webhook_url" type="url" value="{{ notify.webhook_url }}" placeholder="https://…" maxlength="2048"></label></div>
+</fieldset>
+<div class="actions"><button name="action" value="save">Guardar notificaciones</button>
+<button class="secondary" name="action" value="test">Guardar y enviar prueba</button></div>
+<small>La prueba se envía a todos los canales activos.</small>
+</form></details>
+{% if admin %}<details class="tools"><summary>Administrar usuarios</summary>
 <form class="stack" method="post" action="/admin"><input type="hidden" name="action" value="invite">
 <label>Correo de invitación<input type="email" name="email" required autocomplete="off"></label>
 {% if !legacy.is_empty() %}<label>Cuenta anterior<select name="legacy"><option value="">Crear cuenta nueva</option>{% for name in legacy %}<option value="{{ name }}">Conservar datos de {{ name }}</option>{% endfor %}</select></label><small>La persona invitada tendrá acceso a la conexión y al manifest de esa cuenta. Comprueba el correo antes de continuar.</small>{% endif %}
 <button>Enviar invitación</button></form>
-{% for account in users %}<div class="row">{{ account }}<details><summary>Eliminar</summary><form method="post" action="/admin"><input type="hidden" name="email" value="{{ account }}"><button class="link" name="action" value="revoke">Eliminar cuenta y revocar URL</button></form></details></div>{% endfor %}
+{% for account in users %}<div class="row">{{ account }}<details><summary class="danger">Eliminar</summary><form method="post" action="/admin"><input type="hidden" name="email" value="{{ account }}"><button class="link danger" name="action" value="revoke">Eliminar cuenta y revocar URL</button></form></details></div>{% endfor %}
 </details>{% endif %}
 {% endif %}
 </main></body></html>
