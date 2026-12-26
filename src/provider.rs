@@ -265,6 +265,10 @@ impl Tracker for Remote {
             let progress = (100.0 * e.position_ms.ok_or(BAD)? as f64
                 / e.duration_ms.filter(|n| *n > 0).ok_or(BAD)? as f64)
                 .min(99.9);
+            if service == Trakt && progress < 1.0 {
+                // Trakt discards scrobbles below 1% with HTTP 422; not a retryable failure.
+                return Ok(());
+            }
             let body = if movie {
                 json!({"movie":{"ids":ids},"progress":progress})
             } else if service == Mdblist {

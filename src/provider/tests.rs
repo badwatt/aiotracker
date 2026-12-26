@@ -87,6 +87,29 @@ async fn trakt_unplayed_missing_history_is_idempotent() {
 }
 
 #[tokio::test]
+async fn trakt_low_progress_scrobble_is_ignored() {
+    let mut remote = Remote::new(Config {
+        service: Trakt,
+        client_id: "client".into(),
+        token: "secret".into(),
+        features: Features {
+            history: true,
+            progress: true,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    // No server listens here: reaching the network would fail the assertion.
+    remote.test_origin("http://127.0.0.1:1");
+    let event: Event = serde_json::from_value(json!({
+        "id":"stop-at-zero","event":"stop","at":123,"metaId":"tt0064042","videoId":"tt0064042","positionMs":17,"durationMs":5400000,"played":false
+    }))
+    .unwrap();
+    remote.send("movie", &event).await.unwrap();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {
