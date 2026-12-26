@@ -1,0 +1,85 @@
+use super::*;
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, Uri},
+    routing::any,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[tokio::test]
+async fn providers_round_trip_and_fail_closed() {
+    for service in [Trakt, Wetrakr, Simkl, Mdblist] {
+        let mut remote = Remote::new(Config {
+            service,
+            client_id: "client".into(),
+            token: "secret".into(),
+            features: Features {
+                history: true,
+                progress: true,
+                favourites: true,
+                ratings: true,
+            },
+        })
+        .unwrap();
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let log = writes.clone();
+        let fail = Arc::new(AtomicBool::new(false));
+        let bad = fail.clone();
+        let stub=Router::new().fallback(any(move |uri:Uri,headers:HeaderMap,bytes:Bytes|{
+ let log=log.clone();let bad=bad.clone();async move{
+ if service==Mdblist{assert!(uri.query().unwrap().contains("apikey=secret"))}else{assert_eq!(headers["authorization"],"Bearer secret");assert_eq!(headers[format!("{}-api-key",service.key())],"client");}
+ let p=uri.path();if !bytes.is_empty(){log.lock().await.push((p.to_string(),serde_json::from_slice::<Value>(&bytes).unwrap()));return Ok(Json(json!({"not_found":{"movies":[]}})))}
+ if bad.load(Ordering::SeqCst) && (p.contains("planning")||p.contains("watchlist")||p.contains("activities")){return Err(StatusCode::TOO_MANY_REQUESTS)}
+ let movie=json!({"ids":{"imdb":"tt123"}});let show=json!({"ids":{"imdb":"tt456"}});let episodes=json!([{"number":2,"episodes":[{"number":7,"watched_at":"2025-01-01T00:00:00Z"}]}]);
+ Ok(Json(match p{
+ "/sync/activities"=>json!({"all":"v1"}),"/sync/all-items"=>json!({"movies":[{"movie":movie,"status":"plantowatch","user_rating":8}],"shows":[{"show":show,"status":"watching","seasons":episodes}]}),
+ "/sync/playback"=>json!([{"movie":movie,"progress":35}]),"/sync/tracking/playing/movies"=>json!([{"ids":movie["ids"],"playback":{"progress_percent":35}}]),
+ "/sync/watched/shows"=>json!([{"show":show,"seasons":episodes}]),"/sync/tracking/watched/episodes"=>json!([{"show":show,"season_number":2,"number":7,"watched_at":"2025-01-01T00:00:00Z"}]),"/sync/watched"=>json!({"movies":[],"episodes":[{"episode":{"season":2,"number":7,"show":show},"last_watched_at":"2025-01-01T00:00:00Z"}]}),
+ "/sync/watchlist/movies"=>json!([{"movie":movie}]),"/sync/tracking/planning/movies"=>json!([movie]),"/watchlist/items"=>json!({"movies":[movie],"shows":[]}),
+ "/sync/ratings/movies" if service==Wetrakr=>json!([{"ids":movie["ids"],"interactions":{"user":{"rating":{"rating":8}}}}]),"/sync/ratings/movies"=>json!([{"movie":movie,"rating":8}]),"/sync/ratings"=>json!({"movies":[{"movie":movie,"rating":8}]}),_=>json!([])}))
+ }}));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        remote.base = format!("http://{}", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+        let data = remote.read().await.unwrap();
+        assert_eq!(data.watched.unwrap()["episodes"][0], "tt456:2:7");
+        assert_eq!(data.watchlist.unwrap()[0]["metaId"], "tt123");
+        assert_eq!(data.ratings.unwrap()[0]["rating"], 8);
+        assert!(data.items.iter().any(|r| r["progressPercent"] == 35.0));
+        assert!(
+            data.items
+                .iter()
+                .any(|r| r["played"] == true && r["at"] == 1735689600)
+        );
+        for name in ["watchlisted", "rated", "pause", "played"] {
+            let series = name == "played";
+            let event=serde_json::from_value(json!({"id":"a","event":name,"at":123,"metaId":if series{"tt456"}else{"tt123"},"season":series.then_some(2),"episode":series.then_some(7),"positionMs":35,"durationMs":100,"rating":8.0})).unwrap();
+            remote
+                .send(if series { "series" } else { "movie" }, &event)
+                .await
+                .unwrap()
+        }
+        let log = writes.lock().await;
+        assert_eq!(
+            log[0].0,
+            match service {
+                Trakt => "/sync/watchlist",
+                Wetrakr => "/sync/tracking",
+                Simkl => "/sync/add-to-list",
+                Mdblist => "/watchlist/items/add",
+            }
+        );
+        assert_eq!(log[1].1["movies"][0]["rating"].as_f64(), Some(8.));
+        assert_eq!(log[2].1["progress"], 35.0);
+        assert_eq!(
+            log[3].1["shows"][0]["seasons"][0]["episodes"][0]["number"],
+            7
+        );
+        fail.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            remote.read().await,
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        ));
+        server.abort();
+    }
+}

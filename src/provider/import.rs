@@ -1,0 +1,341 @@
+use super::*;
+
+fn timestamp(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        DateTime::parse_from_rfc3339(v.as_str()?)
+            .ok()
+            .map(|d| d.timestamp())
+    })
+}
+fn media_id(v: &Value) -> Option<String> {
+    let ids = &v["ids"];
+    if let Some(id) = ids["imdb"]
+        .as_str()
+        .or(v["imdb_id"].as_str())
+        .filter(|s| valid_imdb(s))
+    {
+        return Some(id.into());
+    }
+    for key in ["tmdb", "tvdb"] {
+        if let Some(id) = ids[key]
+            .as_u64()
+            .or_else(|| ids[key].as_str()?.parse().ok())
+            .filter(|n| *n > 0)
+        {
+            return Some(format!("{key}:{id}"));
+        }
+    }
+    None
+}
+fn array(v: &Value) -> Result<&[Value]> {
+    v.as_array().map(Vec::as_slice).ok_or(UP)
+}
+fn first<'a>(values: &[&'a Value]) -> &'a Value {
+    values
+        .iter()
+        .copied()
+        .find(|v| !v.is_null())
+        .unwrap_or(&Value::Null)
+}
+#[derive(PartialEq, Clone, Copy)]
+enum List {
+    History,
+    Watchlist,
+    Rating,
+    Playback,
+    Library,
+}
+use List::*;
+impl Snapshot {
+    fn row(&mut self, mut list: List, target: &str, r: &Value) -> Result<()> {
+        let episode = first(&[&r["episode"], r]);
+        let movie = target == "movies" || !r["movie"].is_null() || r["type"] == "movie";
+        let title = if movie {
+            first(&[&r["movie"], r])
+        } else {
+            first(&[
+                &r["show"],
+                &r["anime"],
+                &episode["show"],
+                &r["season"]["show"],
+                r,
+            ])
+        };
+        let Some(id) = media_id(title) else {
+            if title["ids"].is_object() {
+                return Ok(());
+            }
+            return Err(UP);
+        };
+        let mut item = json!({"type":if movie{"movie"}else{"series"},"metaId":id});
+        if list == Library {
+            if r["status"] == "plantowatch" && self.watchlist.is_some() {
+                self.row(Watchlist, target, r)?;
+            }
+            if r["user_rating"].is_number() && self.ratings.is_some() {
+                self.row(Rating, target, r)?;
+            }
+            if self.watched.is_none()
+                || (movie && r["status"] != "completed" && r["last_watched_at"].is_null())
+            {
+                return Ok(());
+            }
+            list = History;
+        }
+        if list == History && !movie && matches!(target, "shows" | "anime") {
+            if r["seasons"].is_null() && r["watched_episodes_count"].as_u64() == Some(0) {
+                return Ok(());
+            }
+            for season in array(&r["seasons"])? {
+                let s = season["number"].as_u64().ok_or(UP)?;
+                for ep in array(&season["episodes"])? {
+                    if ep["watched"] == false {
+                        continue;
+                    }
+                    let n = ep["number"].as_u64().ok_or(UP)?;
+                    self.record(item.clone(), format!("{id}:{s}:{n}"), Some((s, n)), ep)?;
+                }
+            }
+            return Ok(());
+        }
+        let mut video = id.clone();
+        let mut numbers = None;
+        if !movie && (target == "episodes" || list == Playback || r["type"] == "episode") {
+            let s = first(&[&episode["season"], &episode["season_number"]])
+                .as_u64()
+                .ok_or(UP)?;
+            let n = episode["number"].as_u64().ok_or(UP)?;
+            numbers = Some((s, n));
+            video = format!("{id}:{s}:{n}");
+            item["videoId"] = json!(video);
+            item["season"] = json!(s);
+            item["episode"] = json!(n);
+        } else if target == "seasons" {
+            item["season"] = json!(
+                first(&[&r["season"]["number"], &r["season_number"], &r["number"]])
+                    .as_u64()
+                    .ok_or(UP)?
+            )
+        }
+        match list {
+            History => self.record(item, video, numbers, r)?,
+            Watchlist => {
+                if let Some(at) = [
+                    "listed_at",
+                    "added_to_watchlist_at",
+                    "added_at",
+                    "tracked_at",
+                    "date_added",
+                ]
+                .iter()
+                .find_map(|k| timestamp(&r[k]))
+                {
+                    item["at"] = json!(at)
+                }
+                self.watchlist.as_mut().ok_or(UP)?.push(item)
+            }
+            Rating => {
+                let user = &r["interactions"]["user"]["rating"];
+                let rating = first(&[
+                    &r["rating_precise"],
+                    &r["rating"],
+                    &r["user_rating"],
+                    &user["rating"],
+                ]);
+                if !rating.is_number() {
+                    return Err(UP);
+                }
+                item["rating"] = rating.clone();
+                if let Some(at) = timestamp(first(&[
+                    &r["rated_at"],
+                    &r["user_rated_at"],
+                    &user["rated_at"],
+                ])) {
+                    item["at"] = json!(at)
+                }
+                self.ratings.as_mut().ok_or(UP)?.push(item)
+            }
+            Playback => {
+                let p = &r["playback"];
+                let progress = first(&[&r["progress"], &p["progress_percent"]])
+                    .as_f64()
+                    .ok_or(UP)?;
+                item["progressPercent"] = json!(progress);
+                item["videoId"] = json!(video);
+                item["played"] = json!(false);
+                if let Some(at) = timestamp(first(&[
+                    &r["paused_at"],
+                    &r["updated_at"],
+                    &p["tracked_at"],
+                ])) {
+                    item["at"] = json!(at)
+                }
+                self.items.push(item)
+            }
+            Library => return Err(UP),
+        }
+        Ok(())
+    }
+    fn record(
+        &mut self,
+        mut item: Value,
+        video: String,
+        numbers: Option<(u64, u64)>,
+        r: &Value,
+    ) -> Result<()> {
+        let key = if numbers.is_some() {
+            "episodes"
+        } else {
+            "movies"
+        };
+        self.watched.as_mut().ok_or(UP)?[key]
+            .as_array_mut()
+            .ok_or(UP)?
+            .push(json!(video));
+        if let Some(at) = timestamp(first(&[&r["last_watched_at"], &r["watched_at"]])) {
+            item["videoId"] = json!(video);
+            item["played"] = json!(true);
+            item["at"] = json!(at);
+            if let Some((s, n)) = numbers {
+                item["season"] = json!(s);
+                item["episode"] = json!(n)
+            }
+            self.items.push(item)
+        }
+        Ok(())
+    }
+}
+impl Remote {
+    async fn pages(&self, out: &mut Snapshot, list: List, target: &str, path: &str) -> Result<()> {
+        let svc = self.cfg.service;
+        let mut cursor = String::new();
+        for page in 1..=1000 {
+            let mut req = self.request(path, None);
+            if svc == Mdblist && list != Playback {
+                req = req.query(&[("limit", "1000")]);
+                if !cursor.is_empty() {
+                    req = req.query(&[("cursor", &cursor)])
+                }
+            }
+            if svc == Wetrakr || (svc == Trakt && list != History) {
+                req = req.query(&[("page", page), ("limit", 100)])
+            }
+            let response = self.execute(req).await?;
+            let headers = response.headers().clone();
+            let v = response.json::<Value>().await.map_err(|_| UP)?;
+            if list == Library || (svc == Mdblist && list != Playback) {
+                let mut found = false;
+                for k in ["movies", "shows", "anime", "seasons", "episodes"] {
+                    if v.get(k).is_none() {
+                        continue;
+                    }
+                    let rows = array(&v[k])?;
+                    found = true;
+                    if list == History && !matches!(k, "movies" | "episodes") {
+                        continue;
+                    }
+                    for r in rows {
+                        out.row(list, k, r)?;
+                    }
+                }
+                if !found {
+                    return Err(UP);
+                }
+                if let Some(next) = first(&[&v["pagination"]["next_cursor"], &v["next_cursor"]])
+                    .as_str()
+                    .or_else(|| headers.get("x-next-cursor")?.to_str().ok())
+                    .filter(|s| !s.is_empty())
+                {
+                    if next == cursor {
+                        return Err(UP);
+                    }
+                    cursor = next.into();
+                    continue;
+                }
+            } else {
+                for row in array(&v)? {
+                    out.row(list, target, row)?;
+                }
+                if let Some(n) = headers.get("x-pagination-page-count")
+                    && page < n.to_str().map_err(|_| UP)?.parse::<i32>().map_err(|_| UP)?
+                {
+                    continue;
+                }
+            }
+            return Ok(());
+        }
+        Err(UP)
+    }
+    pub(super) async fn load(&self) -> Result<Snapshot> {
+        let f = self.features();
+        let mut out = Snapshot {
+            watched: f.history.then(|| json!({"movies":[],"episodes":[]})),
+            watchlist: f.favourites.then(Vec::new),
+            ratings: f.ratings.then(Vec::new),
+            items: vec![],
+        };
+        let svc = self.cfg.service;
+        if svc == Simkl && (f.history || f.favourites || f.ratings) {
+            let mut cache = self.cache.lock().await;
+            let signal = self
+                .execute(self.request("/sync/activities", None))
+                .await?
+                .json::<Value>()
+                .await
+                .map_err(|_| UP)?;
+            if !signal.is_object() || signal["all"].is_null() {
+                return Err(UP);
+            }
+            if let Some((_, saved)) = cache.as_ref().filter(|(s, _)| s == &signal) {
+                out = saved.clone()
+            } else {
+                self.pages(
+                    &mut out,
+                    Library,
+                    "",
+                    "/sync/all-items?extended=full&episode_watched_at=yes",
+                )
+                .await?;
+                *cache = Some((signal, out.clone()));
+            }
+        }
+        for (enabled, list) in [
+            (f.progress, Playback),
+            (f.history, History),
+            (f.favourites, Watchlist),
+            (f.ratings, Rating),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let (path, targets): (&str, &[&str]) = match (svc, list) {
+                (Wetrakr, Playback) => ("/sync/tracking/playing", &["movies", "episodes"]),
+                (_, Playback) => ("/sync/playback", &[""]),
+                (Simkl, _) => continue,
+                (Trakt, History) => ("/sync/watched", &["movies", "shows"]),
+                (Trakt, Watchlist) => ("/sync/watchlist", &["movies", "shows"]),
+                (Wetrakr, History) => ("/sync/tracking/watched", &["movies", "episodes"]),
+                (Wetrakr, Watchlist) => ("/sync/tracking/planning", &["movies", "shows"]),
+                (Mdblist, History) => ("/sync/watched", &[""]),
+                (Mdblist, Watchlist) => ("/watchlist/items", &[""]),
+                (Mdblist, Rating) => ("/sync/ratings", &[""]),
+                (_, Rating) => ("/sync/ratings", &["movies", "shows", "seasons", "episodes"]),
+                _ => return Err(UP),
+            };
+            for target in targets {
+                let route = if target.is_empty() {
+                    path.into()
+                } else {
+                    format!("{path}/{target}")
+                };
+                self.pages(&mut out, list, target, &route).await?;
+            }
+        }
+        // A rewatch may have both a completed play and a new resume point.
+        let mut seen = std::collections::HashSet::new();
+        out.items
+            .sort_by_key(|r| std::cmp::Reverse(r["at"].as_i64()));
+        out.items.retain(|r| seen.insert(r["videoId"].clone()));
+        Ok(out)
+    }
+}

@@ -1,0 +1,286 @@
+use super::*;
+use chrono::DateTime;
+use reqwest::{Client, RequestBuilder};
+use std::str::FromStr;
+mod import;
+#[cfg(test)]
+mod tests;
+const UP: StatusCode = StatusCode::BAD_GATEWAY;
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    Trakt,
+    Wetrakr,
+    Simkl,
+    Mdblist,
+}
+use Service::*;
+impl Service {
+    pub fn key(self) -> &'static str {
+        match self {
+            Trakt => "trakt",
+            Wetrakr => "wetrakr",
+            Simkl => "simkl",
+            Mdblist => "mdblist",
+        }
+    }
+}
+impl FromStr for Service {
+    type Err = &'static str;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        [Trakt, Wetrakr, Simkl, Mdblist]
+            .into_iter()
+            .find(|p| p.key() == s)
+            .ok_or("unknown provider")
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub service: Service,
+    pub client_id: String,
+    pub token: String,
+    pub features: Features,
+}
+pub struct Remote {
+    cfg: Config,
+    http: Client,
+    base: String,
+    cache: Mutex<Option<(Value, Snapshot)>>,
+}
+impl Remote {
+    pub fn new(cfg: Config) -> std::result::Result<Self, &'static str> {
+        if cfg.token.trim().is_empty()
+            || (cfg.service != Mdblist && cfg.client_id.trim().is_empty())
+            || cfg.features.events().is_empty()
+        {
+            return Err("missing token, client ID or sync features");
+        }
+        let base = match cfg.service {
+            Trakt => "https://api.trakt.tv",
+            Wetrakr => "https://api.wetrakr.com",
+            Simkl => "https://api.simkl.com",
+            Mdblist => "https://api.mdblist.com",
+        }
+        .into();
+        let http = Client::builder()
+            .user_agent("AIOTracker/0.1.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| "HTTP client initialization failed")?;
+        Ok(Self {
+            cfg,
+            http,
+            base,
+            cache: Mutex::new(None),
+        })
+    }
+    fn request(&self, path: &str, body: Option<&Value>) -> RequestBuilder {
+        let url = format!("{}{path}", self.base);
+        let req = match body {
+            Some(v) => self.http.post(url).json(v),
+            None => self.http.get(url),
+        };
+        if self.cfg.service == Mdblist {
+            return req.query(&[("apikey", &self.cfg.token)]);
+        }
+        let key = self.cfg.service.key();
+        let req = req
+            .bearer_auth(&self.cfg.token)
+            .header(format!("{key}-api-key"), &self.cfg.client_id);
+        match self.cfg.service {
+            Trakt => req.header("trakt-api-version", "2"),
+            Wetrakr => req.header("wetrakr-api-version", "1"),
+            _ => req,
+        }
+    }
+    async fn execute(&self, req: RequestBuilder) -> Result<reqwest::Response> {
+        let res = req.send().await.map_err(|_| UP)?;
+        match res.status().as_u16() {
+            200..=299 => Ok(res),
+            401 | 403 | 429 => Err(res.status()),
+            _ => Err(UP),
+        }
+    }
+    async fn write(&self, path: &str, body: Value) -> Result<()> {
+        let res = self.execute(self.request(path, Some(&body))).await?;
+        let bytes = res.bytes().await.map_err(|_| UP)?;
+        if !bytes.is_empty() {
+            let v: Value = serde_json::from_slice(&bytes).map_err(|_| UP)?;
+            if ["not_found", "errored", "errors", "error"]
+                .iter()
+                .any(|k| has_errors(&v[k]))
+            {
+                return Err(UP);
+            }
+        }
+        Ok(())
+    }
+}
+fn has_errors(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.values().any(has_errors),
+        Value::Array(a) => !a.is_empty(),
+        Value::Number(n) => n.as_u64() != Some(0),
+        Value::String(s) => !s.is_empty(),
+        _ => v == true,
+    }
+}
+fn identifiers(e: &Event) -> Result<Value> {
+    let mut ids = json!({});
+    for key in ["imdb", "tmdb", "tvdb"] {
+        let supplied = e.ids.as_ref().and_then(|v| v.get(key));
+        let fallback = if key == "imdb" {
+            Some(e.meta_id.as_str())
+        } else {
+            e.meta_id.strip_prefix(&format!("{key}:"))
+        };
+        let text = supplied
+            .and_then(Value::as_str)
+            .or(fallback)
+            .unwrap_or_default();
+        if key == "imdb" {
+            if valid_imdb(text) {
+                ids[key] = json!(text)
+            }
+        } else if let Some(n) = supplied
+            .and_then(Value::as_u64)
+            .or_else(|| text.parse().ok())
+            .filter(|n| *n > 0)
+        {
+            ids[key] = json!(n)
+        }
+    }
+    if ids == json!({}) {
+        return Err(BAD);
+    }
+    Ok(ids)
+}
+fn valid_imdb(s: &str) -> bool {
+    s.strip_prefix("tt")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+impl Tracker for Remote {
+    fn name(&self) -> &str {
+        self.cfg.service.key()
+    }
+    fn features(&self) -> Features {
+        self.cfg.features
+    }
+    async fn read(&self) -> Result<Snapshot> {
+        self.load().await
+    }
+    async fn send(&self, kind: &str, e: &Event) -> Result<()> {
+        let service = self.cfg.service;
+        let movie = kind == "movie";
+        let ids = identifiers(e)?;
+        let favourite = matches!(e.event.as_str(), "watchlisted" | "unwatchlisted");
+        let rating = matches!(e.event.as_str(), "rated" | "unrated");
+        let remove = e.event.starts_with("un");
+        if !movie && !favourite && !rating && (e.season.is_none() || e.episode.is_none()) {
+            return Err(BAD);
+        }
+        if e.episode.is_some() && e.season.is_none() {
+            return Err(BAD);
+        }
+        if e.event == "pause" || (e.event == "stop" && !e.played) {
+            let progress = (100.0 * e.position_ms.ok_or(BAD)? as f64
+                / e.duration_ms.filter(|n| *n > 0).ok_or(BAD)? as f64)
+                .min(99.9);
+            let body = if movie {
+                json!({"movie":{"ids":ids},"progress":progress})
+            } else if service == Mdblist {
+                json!({"show":{"ids":ids,"season":e.season,"episode":e.episode},"progress":progress})
+            } else {
+                json!({"show":{"ids":ids},"episode":{"season":e.season,"number":e.episode},"progress":progress})
+            };
+            return self
+                .write(
+                    if service == Mdblist {
+                        "/scrobble/pause?min_progress=100"
+                    } else {
+                        "/scrobble/pause"
+                    },
+                    body,
+                )
+                .await;
+        }
+        let mut leaf = json!({});
+        let path = if rating {
+            if service == Simkl && e.season.is_some() {
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            if let Some(r) = e.rating.filter(|_| !remove) {
+                leaf["rating"] = match service {
+                    Wetrakr => json!(r),
+                    Mdblist => json!((r.max(1.) * 2.).round() / 2.),
+                    _ => json!(r.round().max(1.) as u8),
+                }
+            }
+            "/sync/ratings"
+        } else {
+            if !favourite && !remove {
+                leaf[if service == Wetrakr {
+                    "tracked_at"
+                } else {
+                    "watched_at"
+                }] = json!(DateTime::from_timestamp(e.at, 0).ok_or(BAD)?.to_rfc3339());
+            }
+            match service {
+                Wetrakr => {
+                    leaf["status"] = json!(if favourite { "planning" } else { "watched" });
+                    "/sync/tracking"
+                }
+                Mdblist if favourite => {
+                    if remove {
+                        "/watchlist/items"
+                    } else {
+                        "/watchlist/items/add"
+                    }
+                }
+                Mdblist => "/sync/watched",
+                Trakt if favourite => "/sync/watchlist",
+                Simkl if favourite && !remove => {
+                    leaf["to"] = json!("plantowatch");
+                    "/sync/add-to-list"
+                }
+                Simkl if remove && (favourite || movie) => {
+                    // A bare Simkl remove deletes the entire library entry, including history.
+                    return Err(StatusCode::UNPROCESSABLE_ENTITY);
+                }
+                _ => "/sync/history",
+            }
+        };
+        let mut target = if let Some(season) = e.season.filter(|_| !movie && !favourite) {
+            if let Some(n) = e.episode {
+                leaf["number"] = json!(n);
+                leaf = json!({"episodes":[leaf]})
+            }
+            leaf["number"] = json!(season);
+            json!({"seasons":[leaf]})
+        } else {
+            leaf
+        };
+        target["ids"] = ids;
+        let mut body = if movie {
+            json!({"movies":[target]})
+        } else {
+            json!({"shows":[target]})
+        };
+        if service == Wetrakr && !rating && !remove && !favourite {
+            body["allow_rewatch"] = json!(true)
+        }
+        let suffix = if remove {
+            if service == Wetrakr && !rating && !favourite {
+                "/remove/all"
+            } else {
+                "/remove"
+            }
+        } else {
+            ""
+        };
+        self.write(&format!("{path}{suffix}"), body).await?;
+        *self.cache.lock().await = None;
+        Ok(())
+    }
+}
