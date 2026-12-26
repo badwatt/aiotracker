@@ -1,6 +1,8 @@
 use crate::mail::Mailer;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+#[cfg(test)]
+mod tests;
 
 fn valid_endpoint(value: &str) -> bool {
     if value.len() > 2048 {
@@ -39,7 +41,7 @@ impl NotificationSettings {
             return self.ntfy_url.clone();
         }
         let base = self.ntfy_url.trim_end_matches('/');
-        let base = if base.is_empty() {
+        let base = if self.ntfy_url.is_empty() {
             "https://ntfy.sh"
         } else {
             base
@@ -54,7 +56,9 @@ impl NotificationSettings {
             if !self.ntfy_topic.is_empty() && !valid_topic(&self.ntfy_topic) {
                 return Err("invalid ntfy topic");
             }
-            if !valid_endpoint(&self.ntfy_endpoint()) {
+            if (!self.ntfy_topic.is_empty() && self.ntfy_url.contains(['?', '#']))
+                || !valid_endpoint(&self.ntfy_endpoint())
+            {
                 return Err("invalid ntfy URL");
             }
         }
@@ -90,22 +94,26 @@ impl Notifier {
         subject: &str,
         detail: &str,
     ) -> Vec<(&'static str, Result<(), String>)> {
-        let mut report = Vec::new();
-        if settings.email_enabled {
+        let email = async {
+            if !settings.email_enabled {
+                return None;
+            }
             let result = match &self.mailer {
                 Some(mailer) => mailer
                     .send_alert(&settings.email, subject, detail)
                     .await
-                    .map_err(|error| format!("error SMTP: {error}")),
+                    .map_err(|_| "error SMTP".to_string()),
                 None => Err("SMTP no configurado".into()),
             };
-            report.push(("email", result));
-        }
-        if settings.ntfy_enabled {
-            let endpoint = settings.ntfy_endpoint();
+            Some(("email", result))
+        };
+        let ntfy = async {
+            if !settings.ntfy_enabled {
+                return None;
+            }
             let mut request = self
                 .http
-                .post(endpoint)
+                .post(settings.ntfy_endpoint())
                 .header("Title", subject)
                 .header("Priority", "high")
                 .header("Tags", "warning")
@@ -113,29 +121,27 @@ impl Notifier {
             if !settings.ntfy_token.is_empty() {
                 request = request.bearer_auth(&settings.ntfy_token);
             }
-            let result = match request.send().await {
-                Ok(response) if response.status().is_success() => Ok(()),
-                Ok(response) => Err(format!("HTTP {}", response.status())),
-                Err(_) => Err("error de red".into()),
-            };
-            report.push(("ntfy", result));
-        }
-        if settings.webhook_enabled {
-            let result = match self
-                .http
-                .post(&settings.webhook_url)
-                .json(
-                    &serde_json::json!({"service":"AIOTracker","subject":subject,"detail":detail}),
-                )
-                .send()
-                .await
-            {
-                Ok(response) if response.status().is_success() => Ok(()),
-                Ok(response) => Err(format!("HTTP {}", response.status())),
-                Err(_) => Err("error de red".into()),
-            };
-            report.push(("webhook", result));
-        }
-        report
+            Some(("ntfy", post(request).await))
+        };
+        let webhook = async {
+            if !settings.webhook_enabled {
+                return None;
+            }
+            let request = self.http.post(&settings.webhook_url).json(
+                &serde_json::json!({"service":"AIOTracker","subject":subject,"detail":detail}),
+            );
+            Some(("webhook", post(request).await))
+        };
+        // One slow transport must not delay dispatch to the other channels.
+        let (mail, push, hook) = tokio::join!(email, ntfy, webhook);
+        [mail, push, hook].into_iter().flatten().collect()
+    }
+}
+
+async fn post(request: reqwest::RequestBuilder) -> Result<(), String> {
+    match request.send().await {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => Err(format!("HTTP {}", response.status())),
+        Err(_) => Err("error de red".into()),
     }
 }

@@ -216,7 +216,7 @@ async fn providers_round_trip_and_fail_closed() {
         println!(
             "fixture {} {}",
             service.key(),
-            data.clone().response(service.key(), None).unwrap()
+            serde_json::to_string(&data.clone().response(service.key(), None).unwrap()).unwrap()
         );
         assert_eq!(data.watched.unwrap()["episodes"][0], "tt456:2:7");
         assert_eq!(data.watchlist.unwrap()[0]["metaId"], "tt123");

@@ -26,3 +26,22 @@ sleep 5
 docker stats --no-stream aiotracker-bench
 docker stop aiotracker-bench
 ```
+
+## Pull de una biblioteca grande
+
+`cargo test --locked --release --test large_pull -- --nocapture` mide la mediana de 11 peticiones HTTP locales con el mismo cliente. El proveedor de prueba devuelve 10 000 entradas por bloque (vistos, favoritos, valoraciones y puntos de reproducción). Se mide hasta recibir el último byte, sin contar la deserialización del cliente. El test comprueba los tres bloques completos, la versión y los 500 puntos más recientes en orden, sin imponer un tiempo fijo al CI.
+
+En Linux amd64 con Rust 1.100.1, la mediana pasó de 32,66 ms (base `3e459c4`) a 21,34 ms tras eliminar la conversión intermedia del snapshot completo a `Value` y consolidar la ordenación. No mide la latencia de las API externas ni el rendimiento de SQLite en producción.
+
+## Cobertura de líneas
+
+Con `cargo-llvm-cov` y `llvm-tools-preview` instalados:
+
+```sh
+# Rust de producción, incluidos handlers HTTP y autenticación.
+cargo llvm-cov --locked --all-targets --summary-only --ignore-filename-regex 'tests?\.rs$|/registry/|/tests/'
+# Mismos perfiles, núcleo sin src/web.rs ni src/web/.
+cargo llvm-cov report --summary-only --ignore-filename-regex 'tests?\.rs$|/registry/|/tests/|/web(\.rs|/)' --fail-under-lines 95
+```
+
+La cobertura no representa todos los escenarios de fallo. Por ejemplo, si el proveedor procesa una escritura pero no llega su respuesta, no hay una transacción distribuida que permita distinguirla de un fallo anterior a la escritura. La deduplicación local protege entregas confirmadas durante siete días en una sola instancia.

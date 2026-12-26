@@ -8,11 +8,17 @@ pub(crate) struct SimklCache {
     rows: Rows,
 }
 
+impl SimklCache {
+    fn populate(&self, out: &mut Snapshot) -> Result<()> {
+        for ((kind, _), row) in &self.rows {
+            out.row(Library, kind, row)?;
+        }
+        Ok(())
+    }
+}
+
 fn rows(mut data: Value) -> Result<Rows> {
     let mut result = Rows::new();
-    if data.is_null() {
-        return Ok(result);
-    }
     let object = data.as_object_mut().ok_or(UP)?;
     if !object.is_empty()
         && !["movies", "shows", "anime"]
@@ -48,14 +54,24 @@ impl Remote {
         let Some(id) = session[field]["ids"]["simkl"].as_u64() else {
             return;
         };
-        let title = if field == "movie" { "movie" } else { "show" };
+        if [
+            &session["runtime"],
+            &session[field]["runtime"],
+            &session["episode"]["runtime"],
+            &session["playback"]["runtime_seconds"],
+        ]
+        .iter()
+        .any(|v| v.as_f64().is_some_and(|n| n > 0.0))
+        {
+            return;
+        }
         let cached = self
             .cache
             .lock()
             .await
             .as_ref()
             .and_then(|c| c.rows.get(&(kind, id)))
-            .and_then(|r| r[title]["runtime"].as_u64())
+            .and_then(|r| r[field]["runtime"].as_u64())
             .filter(|n| *n > 0);
         if let Some(minutes) = cached {
             session["runtime"] = json!(minutes);
@@ -87,40 +103,41 @@ impl Remote {
             .await
             .map_err(|_| UP)?;
         let all = signal["all"].as_str().ok_or(UP)?;
+        if let Some(current) = cache.as_ref()
+            && current.signal["all"] == all
+        {
+            return current.populate(out);
+        }
         let mut next = cache.as_ref().cloned().unwrap_or_default();
         let since = next.signal["all"].as_str();
-        if since != Some(all) {
-            let moved = |field: &str| {
-                ["movies", "tv_shows", "anime"]
-                    .iter()
-                    .any(|k| next.signal[k][field] != signal[k][field])
-            };
-            next.rows.extend(
-                self.simkl_rows(
-                    "/sync/all-items?extended=full&episode_watched_at=yes&include_all_episodes=yes",
-                    since,
-                )
-                .await?,
-            );
-            if since.is_some() && self.features().ratings && moved("rated_at") {
-                for (key, update) in self.simkl_rows("/sync/ratings", since).await? {
-                    // A ratings response has no episode details. Never replace the whole series.
-                    let old = Arc::make_mut(next.rows.get_mut(&key).ok_or(UP)?);
-                    old["user_rating"] = update.get("user_rating").ok_or(UP)?.clone();
-                    old["user_rated_at"] = update["user_rated_at"].clone();
-                }
+        let moved = |field: &str| {
+            ["movies", "tv_shows", "anime"]
+                .iter()
+                .any(|k| next.signal[k][field] != signal[k][field])
+        };
+        next.rows.extend(
+            self.simkl_rows(
+                "/sync/all-items?extended=full&episode_watched_at=yes&include_all_episodes=yes",
+                since,
+            )
+            .await?,
+        );
+        if since.is_some() && self.features().ratings && moved("rated_at") {
+            for (key, update) in self.simkl_rows("/sync/ratings", since).await? {
+                // A ratings response has no episode details. Never replace the whole series.
+                let old = Arc::make_mut(next.rows.get_mut(&key).ok_or(UP)?);
+                old["user_rating"] = update.get("user_rating").ok_or(UP)?.clone();
+                old["user_rated_at"] = update["user_rated_at"].clone();
             }
-            if since.is_some() && moved("removed_from_list") {
-                let ids = self
-                    .simkl_rows("/sync/all-items?extended=simkl_ids_only", None)
-                    .await?;
-                next.rows.retain(|key, _| ids.contains_key(key));
-            }
-            next.signal = signal;
         }
-        for ((kind, _), row) in &next.rows {
-            out.row(Library, kind, row)?;
+        if since.is_some() && moved("removed_from_list") {
+            let ids = self
+                .simkl_rows("/sync/all-items?extended=simkl_ids_only", None)
+                .await?;
+            next.rows.retain(|key, _| ids.contains_key(key));
         }
+        next.signal = signal;
+        next.populate(out)?;
         // Publish only after every delta, removal reconciliation and conversion succeeds.
         *cache = Some(next);
         Ok(())

@@ -134,7 +134,8 @@ pub async fn router(
         return Err("Web login requires an HTTPS PUBLIC_URL except on localhost".into());
     }
     let saved = {
-        let db = app.db.lock().await;
+        let mut connection = app.db.lock().await;
+        let db = connection.transaction()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
         CREATE TRIGGER IF NOT EXISTS remove_oauth AFTER DELETE ON users BEGIN DELETE FROM oauth WHERE owner=old.access; END;")?;
         let legacy: Vec<(String, String)> = {
@@ -145,10 +146,14 @@ pub async fn router(
         };
         for (access, json) in legacy {
             if let Ok(cfg) = serde_json::from_str::<Config>(&json) {
-                db.execute(
+                let inserted = db.execute(
                     "INSERT OR IGNORE INTO connections(access,service,config,binding) VALUES(?,?,?,?)",
                     params![access, cfg.service.key(), json, cfg.token],
                 )?;
+                if inserted == 0 {
+                    // Preserve the original config if its binding conflicts.
+                    continue;
+                }
                 db.execute(
                     "INSERT OR IGNORE INTO active_trackers(access,service) VALUES(?,?)",
                     params![access, cfg.service.key()],
@@ -156,7 +161,8 @@ pub async fn router(
                 db.execute("UPDATE users SET config=NULL WHERE access=?", [&access])?;
             }
         }
-        let mut stmt = db.prepare(
+        db.commit()?;
+        let mut stmt = connection.prepare(
             "SELECT u.manifest,c.config,o.tokens FROM users u
              JOIN active_trackers a ON a.access=u.access
              JOIN connections c ON c.access=u.access AND c.service=a.service
@@ -173,9 +179,21 @@ pub async fn router(
     };
     let admin = auth::init(&app, &email, initial).await?;
     for (token, json, data) in saved {
-        let cfg: Config = serde_json::from_str(&json)?;
-        let mut tracker = Remote::new(cfg.clone())?;
+        // Quarantine malformed per-account data without deleting credentials
+        // or taking down every other manifest. Database errors still propagate.
+        let Ok(cfg) = serde_json::from_str::<Config>(&json) else {
+            eprintln!("skipping unreadable tracker configuration");
+            continue;
+        };
+        let Ok(mut tracker) = Remote::new(cfg.clone()) else {
+            eprintln!("skipping invalid tracker configuration");
+            continue;
+        };
         if let Some(data) = data {
+            let Ok(tokens) = serde_json::from_str(&data) else {
+                eprintln!("skipping unreadable OAuth session");
+                continue;
+            };
             let info = ClientInfo::new(
                 cfg.service,
                 cfg.client_id,
@@ -183,7 +201,7 @@ pub async fn router(
             );
             tracker.session = Some(Session {
                 info,
-                tokens: Mutex::new(serde_json::from_str(&data)?),
+                tokens: Arc::new(Mutex::new(tokens)),
                 binding: cfg.token,
                 app: Arc::downgrade(&app),
             });
@@ -242,15 +260,11 @@ fn request_secure(h: &HeaderMap, base: &str) -> bool {
         return url.scheme() == "https";
     }
     let host = header_first(h, "x-forwarded-host").or_else(|| header_first(h, "host"));
-    if let Some(host) = host {
-        let hostname = host
-            .split(':')
-            .next()
-            .unwrap_or(host)
-            .trim_matches(['[', ']']);
-        if matches!(hostname, "localhost" | "127.0.0.1" | "::1") {
-            return false;
-        }
+    if let Some(host) = host
+        && let Ok(authority) = host.parse::<axum::http::uri::Authority>()
+        && matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]")
+    {
+        return false;
     }
     base.starts_with("https://")
 }
@@ -426,8 +440,9 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             .map_err(|_| INTERNAL)?
         {
             let (service, json) = row.map_err(|_| INTERNAL)?;
-            let cfg: Config = serde_json::from_str(&json).map_err(|_| INTERNAL)?;
-            configs.insert(service, cfg);
+            if let Ok(cfg) = serde_json::from_str::<Config>(&json) {
+                configs.insert(service, cfg);
+            }
         }
     }
     let names = [
@@ -613,7 +628,17 @@ async fn notifications(
     let ntfy_token = if !f.ntfy_token.trim().is_empty() {
         f.ntfy_token.trim().to_string()
     } else if ntfy_enabled {
-        existing.map(|s| s.ntfy_token).unwrap_or_default()
+        // A saved bearer token belongs to one server, not to the form.
+        existing
+            .filter(|s| {
+                reqwest::Url::parse(&s.ntfy_endpoint())
+                    .and_then(|old| {
+                        reqwest::Url::parse(&ntfy_url).map(|new| old.origin() == new.origin())
+                    })
+                    .unwrap_or(false)
+            })
+            .map(|s| s.ntfy_token)
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -866,7 +891,7 @@ async fn save(
     let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
     tracker.session = Some(Session {
         info,
-        tokens: Mutex::new(tokens.clone()),
+        tokens: Arc::new(Mutex::new(tokens.clone())),
         binding: binding.clone(),
         app: Arc::downgrade(&w.app),
     });
@@ -917,13 +942,7 @@ async fn save(
     )
     .map_err(|_| INTERNAL)?;
     db.commit().map_err(|_| INTERNAL)?;
-    accounts.insert(
-        digest(&token),
-        Arc::new(Account {
-            tracker,
-            write_lock: Mutex::new(()),
-        }),
-    );
+    replace_tracker(&mut accounts, digest(&token), tracker);
 
     Ok(())
 }
@@ -1008,25 +1027,24 @@ async fn activate(
             format!("{}/oauth/callback/{}", w.base, cfg.service.key()),
         );
         let mut tracker = Remote::new(cfg).map_err(|_| BAD)?;
-        tracker.session = Some(Session {
+        // Editing sync preferences must not fork a concurrent OAuth rotation.
+        let current = accounts
+            .get(&digest(&manifest))
+            .and_then(|account| account.tracker.session.as_ref())
+            .filter(|session| session.binding == binding);
+        tracker.session = Some(current.cloned().unwrap_or_else(|| Session {
             info,
-            tokens: Mutex::new(tokens),
+            tokens: Arc::new(Mutex::new(tokens)),
             binding,
             app: Arc::downgrade(&w.app),
-        });
+        }));
         tx.execute(
             "INSERT INTO active_trackers(access,service) VALUES(?,?) ON CONFLICT(access) DO UPDATE SET service=excluded.service",
             params![access, name],
         )
         .map_err(|_| INTERNAL)?;
         tx.commit().map_err(|_| INTERNAL)?;
-        accounts.insert(
-            digest(&manifest),
-            Arc::new(Account {
-                tracker,
-                write_lock: Mutex::new(()),
-            }),
-        );
+        replace_tracker(&mut accounts, digest(&manifest), tracker);
     }
     if changes.is_some() {
         dashboard(w, user, "Sincronización guardada. Actualiza el manifest en AIOStreams para aplicar los cambios.").await

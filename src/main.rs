@@ -94,6 +94,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             settings.validate().map_err(|e| e.to_string())?;
             app.set_alert_settings(&token, &settings).await?;
+        } else {
+            // Environment configuration is authoritative across restarts.
+            app.clear_alert_settings(&token).await?;
         }
         let refresh = setting(&format!(
             "{}_REFRESH_TOKEN",

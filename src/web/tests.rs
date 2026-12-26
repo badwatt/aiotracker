@@ -1117,6 +1117,134 @@ async fn headless_retries_once_on_401_and_persists_rotation() {
 }
 
 #[tokio::test]
+async fn oauth_rejection_and_cancellation_leave_the_account_unmodified() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let exchange =
+        listen(Router::new().route("/token", post(|| async { StatusCode::SERVICE_UNAVAILABLE })))
+            .await;
+    let mut info = ClientInfo::new(Trakt, "test".into(), format!("{base}/oauth/callback/trakt"));
+    info.test_url = Some(format!("{exchange}/token"));
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients: HashMap::from([("trakt".into(), info)]),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web.clone())).await;
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let submit = |path: &str, form: &[(&str, &str)]| {
+        http.post(format!("{site}/{path}"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(form)
+            .send()
+    };
+    for (service, history) in [("trakt", "off"), ("other", "on")] {
+        assert_eq!(
+            submit("oauth/start", &[("service", service), ("history", history)])
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert!(web.pending.lock().await.is_empty());
+    }
+    for code in ["", "rejected"] {
+        let start = submit("oauth/start", &[("service", "trakt"), ("history", "on")])
+            .await
+            .unwrap();
+        assert_eq!(start.status(), 303);
+        let location = reqwest::Url::parse(start.headers()["location"].to_str().unwrap()).unwrap();
+        let state = location
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let callback = || {
+            http.get(format!("{site}/oauth/callback/trakt"))
+                .query(&[("state", state.as_str()), ("code", code)])
+        };
+        assert_eq!(callback().send().await.unwrap().status(), 303);
+        let result = callback()
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(result.contains(if code.is_empty() {
+            "Autorización cancelada"
+        } else {
+            "No se pudo completar"
+        }));
+        assert!(web.pending.lock().await.is_empty());
+        assert!(
+            callback()
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+                .contains("ha caducado")
+        );
+    }
+    let email = submit("notifications", &[("email_enabled", "on")])
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(email.contains("SMTP no está configurado"));
+    let db = app.db.lock().await;
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM connections", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM alerts", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn web_boot_rejects_non_local_plaintext_and_malformed_public_urls() {
+    for base in [
+        "ftp://invalid.example",
+        "https://tracker.example/path",
+        "https://user@tracker.example",
+        "http://tracker.example",
+    ] {
+        let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+        assert!(
+            router(
+                app,
+                ADMIN_EMAIL.into(),
+                ADMIN_PASSWORD.into(),
+                base.into(),
+                false
+            )
+            .await
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test]
 async fn token_exchange_sends_a_user_agent() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let capture = seen.clone();
@@ -1328,6 +1456,101 @@ async fn connect_multiple_trackers_and_select_active() {
 }
 
 #[tokio::test]
+async fn one_damaged_connection_does_not_prevent_other_accounts_from_starting() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    {
+        let db = app.db.lock().await;
+        for key in ["healthy", "bad-config", "bad-credentials"] {
+            let config = json!({"service":"trakt","client_id":"test","token":key,
+                "features":{"history":true,"progress":true,"favourites":true,"ratings":true}});
+            let tokens = json!({"access":"access","refresh":"refresh","expires":9999999999u64});
+            db.execute(
+                "INSERT INTO users(name,access,manifest) VALUES(?1,?1,?1)",
+                [key],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO connections VALUES(?1,'trakt',?2,?1)",
+                params![
+                    key,
+                    if key == "bad-config" {
+                        "{".into()
+                    } else {
+                        config.to_string()
+                    }
+                ],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO oauth VALUES(?1,?2,?1)",
+                params![
+                    key,
+                    if key == "bad-credentials" {
+                        "{".into()
+                    } else {
+                        tokens.to_string()
+                    }
+                ],
+            )
+            .unwrap();
+            db.execute("INSERT INTO active_trackers VALUES(?,'trakt')", [key])
+                .unwrap();
+        }
+    }
+    init_app(&app, "https://tracker.example", false).await;
+    assert!(app.account("healthy").await.is_ok());
+    assert!(app.account("bad-config").await.is_err());
+    assert!(app.account("bad-credentials").await.is_err());
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row("SELECT COUNT(*) FROM connections", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn proxy_headers_preserve_origin_and_cookie_policy() {
+    use axum::{body::Body, http::Request};
+    let base = "https://tracker.example";
+    let mut request = Request::post("/login")
+        .header(
+            "forwarded",
+            r#"for=127.0.0.1;host="local.example";proto="https", host=ignored"#,
+        )
+        .header("origin", "https://local.example")
+        .body(Body::empty())
+        .unwrap();
+    assert!(request_secure(request.headers(), base));
+    assert!(same_origin(&request, base));
+    for origin in [
+        "null",
+        "ftp://local.example",
+        "https://user@local.example",
+        "https://local.example/path",
+        "https://local.example?x=3",
+        "https://local.example#fragment",
+        "http://local.example",
+    ] {
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        assert!(!same_origin(&request, base), "{origin}");
+    }
+    request.headers_mut().remove("forwarded");
+    assert!(!same_origin(&request, base));
+    for host in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"] {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", host.parse().unwrap());
+        assert!(!request_secure(&headers, base), "{host}");
+    }
+    assert!(request_secure(&HeaderMap::new(), base));
+}
+
+#[tokio::test]
 async fn legacy_single_tracker_migrates_to_connections() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
@@ -1382,6 +1605,79 @@ async fn legacy_single_tracker_migrates_to_connections() {
         })
         .unwrap()
         .is_none()
+    );
+}
+
+#[tokio::test]
+async fn notification_validation_preserves_existing_settings_without_forwarding_tokens() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    let site = listen(
+        router(
+            app.clone(),
+            ADMIN_EMAIL.into(),
+            ADMIN_PASSWORD.into(),
+            base.into(),
+            false,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let manifest: String = app
+        .db
+        .lock()
+        .await
+        .query_row("SELECT manifest FROM users", [], |r| r.get(0))
+        .unwrap();
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let submit = |form: &[(&str, &str)]| {
+        http.post(format!("{site}/notifications"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(form)
+            .send()
+    };
+    let empty = submit(&[("action", "test")])
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(empty.contains("Activa al menos un canal"));
+    submit(&[
+        ("ntfy_enabled", "on"),
+        ("ntfy_topic", "topic"),
+        ("ntfy_token", "local-test-token"),
+    ])
+    .await
+    .unwrap();
+    for invalid in [
+        [("ntfy_enabled", "on"), ("ntfy_topic", "not/a/topic")],
+        [("ntfy_enabled", "on"), ("ntfy_url", "not a URL")],
+        [("webhook_enabled", "on"), ("webhook_url", "file:///tmp")],
+    ] {
+        let response = submit(&invalid).await.unwrap().text().await.unwrap();
+        assert!(response.contains("No se guardaron"));
+        assert!(!response.contains("local-test-token"));
+    }
+    let stored = app.alert_settings(&manifest).await.unwrap().unwrap();
+    assert_eq!(stored.ntfy_url, "https://ntfy.sh");
+    assert_eq!(stored.ntfy_token, "local-test-token");
+    submit(&[
+        ("ntfy_enabled", "on"),
+        ("ntfy_url", "https://other.example/topic"),
+    ])
+    .await
+    .unwrap();
+    assert!(
+        app.alert_settings(&manifest)
+            .await
+            .unwrap()
+            .unwrap()
+            .ntfy_token
+            .is_empty()
     );
 }
 

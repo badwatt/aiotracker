@@ -228,8 +228,11 @@ impl Snapshot {
 impl Remote {
     async fn pages(&self, out: &mut Snapshot, list: List, target: &str, path: &str) -> Result<()> {
         let svc = self.cfg.service;
+        const MAX_PAGES: u32 = 1000;
         let mut cursor = String::new();
-        for page in 1..=1000 {
+        let mut cursors = std::collections::HashSet::new();
+        let mut page_count = None;
+        for page in 1..=MAX_PAGES {
             let mut req = self.request(path, None);
             if svc == Mdblist && list != Playback {
                 req = req.query(&[("limit", "1000")]);
@@ -241,8 +244,24 @@ impl Remote {
                 req = req.query(&[("page", page), ("limit", 100)])
             }
             let response = self.execute(req).await?;
-            let headers = response.headers().clone();
-            let v = response.json::<Value>().await.map_err(|_| UP)?;
+            let header_cursor = response.headers().get("x-next-cursor").cloned();
+            if matches!(svc, Trakt | Wetrakr) {
+                let count = response
+                    .headers()
+                    .get("x-pagination-page-count")
+                    .map(|v| v.to_str().map_err(|_| UP)?.parse::<u32>().map_err(|_| UP))
+                    .transpose()?;
+                if page == 1 {
+                    page_count = count;
+                } else if count != page_count {
+                    // A partial snapshot could be interpreted as mass deletions.
+                    return Err(UP);
+                }
+                if count.is_some_and(|n| n > MAX_PAGES) {
+                    return Err(UP);
+                }
+            }
+            let mut v = response.json::<Value>().await.map_err(|_| UP)?;
             if svc == Mdblist && list != Playback {
                 let mut found = false;
                 for k in ["movies", "shows", "anime", "seasons", "episodes"] {
@@ -263,28 +282,26 @@ impl Remote {
                 }
                 if let Some(next) = first(&[&v["pagination"]["next_cursor"], &v["next_cursor"]])
                     .as_str()
-                    .or_else(|| headers.get("x-next-cursor")?.to_str().ok())
+                    .or(header_cursor
+                        .as_ref()
+                        .map(|v| v.to_str().map_err(|_| UP))
+                        .transpose()?)
                     .filter(|s| !s.is_empty())
                 {
-                    if next == cursor {
+                    if !cursors.insert(next.to_owned()) {
                         return Err(UP);
                     }
                     cursor = next.into();
                     continue;
                 }
             } else {
-                for row in array(&v)? {
+                for row in v.as_array_mut().ok_or(UP)? {
                     if svc == Simkl && list == Playback {
-                        let mut session = row.clone();
-                        self.simkl_runtime(&mut session).await;
-                        out.row(list, target, &session)?;
-                    } else {
-                        out.row(list, target, row)?;
+                        self.simkl_runtime(row).await;
                     }
+                    out.row(list, target, row)?;
                 }
-                if let Some(n) = headers.get("x-pagination-page-count")
-                    && page < n.to_str().map_err(|_| UP)?.parse::<i32>().map_err(|_| UP)?
-                {
+                if page_count.is_some_and(|count| page < count) {
                     continue;
                 }
             }
@@ -343,11 +360,6 @@ impl Remote {
                 self.pages(&mut out, list, target, &route).await?;
             }
         }
-        // A rewatch may have both a completed play and a new resume point.
-        let mut seen = std::collections::HashSet::new();
-        out.items
-            .sort_by_key(|r| std::cmp::Reverse(r["at"].as_i64()));
-        out.items.retain(|r| seen.insert(r["videoId"].clone()));
         Ok(out)
     }
 }

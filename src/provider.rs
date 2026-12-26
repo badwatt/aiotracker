@@ -4,6 +4,8 @@ use reqwest::{Client, RequestBuilder};
 use std::str::FromStr;
 mod import;
 #[cfg(test)]
+mod resilience_tests;
+#[cfg(test)]
 mod tests;
 const UP: StatusCode = StatusCode::BAD_GATEWAY;
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +134,7 @@ impl Remote {
         match res.status().as_u16() {
             200..=299 => Ok(res),
             401 | 403 | 429 => Err(res.status()),
+            408 => Err(UP),
             // Other 4xx responses reject this request permanently; retrying would block the queue.
             400..=499 => Err(StatusCode::UNPROCESSABLE_ENTITY),
             _ => Err(UP),
@@ -153,39 +156,19 @@ impl Remote {
         let remove = path.ends_with("/remove")
             || path.ends_with("/remove/all")
             || path == "/watchlist/items";
-        if !bytes.is_empty() {
-            let v: Value = serde_json::from_slice(&bytes).map_err(|_| UP)?;
-            // A removal of an item the tracker does not have is idempotent, not an error.
-            let keys: &[&str] = if remove {
-                &["errored", "errors", "error"]
-            } else {
-                &["not_found", "errored", "errors", "error"]
-            };
-            if keys.iter().any(|k| has_errors(&v[*k])) {
-                let summary: String = v.to_string().chars().take(300).collect();
-                eprintln!(
-                    "provider {} write {} rejected: {}",
-                    self.name(),
-                    path,
-                    summary
-                );
-                return Err(StatusCode::UNPROCESSABLE_ENTITY);
-            }
-            if remove {
-                let summary: String = v.to_string().chars().take(300).collect();
-                eprintln!(
-                    "provider {} write {} response: {}",
-                    self.name(),
-                    path,
-                    summary
-                );
-            }
-        } else if remove {
-            eprintln!(
-                "provider {} write {} returned empty body",
-                self.name(),
-                path
-            );
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let v: Value = serde_json::from_slice(&bytes).map_err(|_| UP)?;
+        // A missing item is already removed. Never log the upstream payload:
+        // it can contain private history, identifiers and authentication data.
+        if (!remove && has_errors(&v["not_found"]))
+            || ["errored", "errors", "error"]
+                .iter()
+                .any(|k| has_errors(&v[*k]))
+        {
+            eprintln!("provider {} rejected write to {path}", self.name());
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         Ok(())
     }
@@ -224,7 +207,7 @@ fn identifiers(e: &Event) -> Result<Value> {
             ids[key] = json!(n)
         }
     }
-    if ids == json!({}) {
+    if ids.as_object().is_none_or(|ids| ids.is_empty()) {
         return Err(BAD);
     }
     Ok(ids)

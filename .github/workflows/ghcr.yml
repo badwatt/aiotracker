@@ -23,8 +23,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test Rust
-        run: cargo test --locked
+      - name: Validate Rust before publishing
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+          cargo test --locked --doc
 
       - name: Build image
         run: |

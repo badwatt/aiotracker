@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(test)]
+mod tests;
 use crate::provider::{
     Config, Remote,
     Service::{self, *},
@@ -239,20 +241,28 @@ pub(crate) enum Grant<'a> {
 }
 
 // A fresh binding on reconfiguration prevents an in-flight renewal from overwriting a new login.
+#[derive(Clone)]
 pub(crate) struct Session {
     pub info: ClientInfo,
-    pub tokens: Mutex<Tokens>,
+    pub tokens: Arc<Mutex<Tokens>>,
     pub binding: String,
     pub app: Weak<App<Remote>>,
 }
 impl Session {
     pub async fn bearer(&self, http: &Client, rejected: Option<&str>) -> Result<String> {
-        let mut tokens = self.tokens.lock().await;
-        if tokens.expires <= now() + 60 || rejected == Some(&tokens.access) {
-            let app = self.app.upgrade().ok_or(INTERNAL)?;
-            let next = self
-                .info
-                .exchange(http, Grant::Refresh(&tokens.refresh))
+        let mut tokens = self.tokens.clone().lock_owned().await;
+        if tokens.expires > now() + 60 && rejected != Some(&tokens.access) {
+            return Ok(tokens.access.clone());
+        }
+        // A refresh token may be single-use. Once dispatched, finish persisting
+        // the rotation even if the caller times out or drops the HTTP request.
+        let app = self.app.upgrade().ok_or(INTERNAL)?;
+        let info = self.info.clone();
+        let http = http.clone();
+        let binding = self.binding.clone();
+        tokio::spawn(async move {
+            let next = info
+                .exchange(&http, Grant::Refresh(&tokens.refresh))
                 .await
                 .map_err(|error| error.status)?;
             let encoded = serde_json::to_string(&next).map_err(|_| INTERNAL)?;
@@ -262,15 +272,17 @@ impl Session {
                 .await
                 .execute(
                     "UPDATE oauth SET tokens=? WHERE binding=?",
-                    params![encoded, self.binding],
+                    params![encoded, binding],
                 )
                 .map_err(|_| INTERNAL)?;
             if changed != 1 {
                 return Err(StatusCode::UNAUTHORIZED);
             }
             *tokens = next;
-        }
-        Ok(tokens.access.clone())
+            Ok(tokens.access.clone())
+        })
+        .await
+        .map_err(|_| INTERNAL)?
     }
 }
 impl App<Remote> {
@@ -320,7 +332,7 @@ impl App<Remote> {
         let mut remote = Remote::new(cfg)?;
         remote.session = Some(Session {
             info,
-            tokens: Mutex::new(tokens),
+            tokens: Arc::new(Mutex::new(tokens)),
             binding,
             app: Arc::downgrade(self),
         });

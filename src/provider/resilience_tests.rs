@@ -1,0 +1,371 @@
+use super::*;
+use axum::{http::Uri, routing::any};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const WATCHLIST: Features = Features {
+    history: false,
+    progress: false,
+    favourites: true,
+    ratings: false,
+};
+async fn stub(service: Service, features: Features, router: Router) -> Remote {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service,
+        features,
+        client_id: "test".into(),
+        token: "test".into(),
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    remote
+}
+
+#[tokio::test]
+async fn movie_history_and_resume_points_preserve_timestamps_and_skip_unplayed_episodes() {
+    let router=Router::new().fallback(get(|uri:Uri| async move {
+        Json(match uri.path(){
+            "/sync/watched/movies"=>json!([{"movie":{"ids":{"imdb":"tt1"}},"watched_at":100}]),
+            "/sync/watched/shows"=>json!([{"show":{"ids":{"imdb":"tt2"}},"seasons":[
+                {"number":0},{"number":1,"episodes":[{"number":1,"plays":0},{"number":2,"watched":false},{"number":3,"watched_at":120}]}]}]),
+            "/sync/playback"=>json!([{"movie":{"ids":{"imdb":"tt1"}},"progress":30,"paused_at":140}]),
+            _=>panic!("unexpected route")
+        })
+    }));
+    let remote = stub(
+        Trakt,
+        Features {
+            history: true,
+            progress: true,
+            favourites: false,
+            ratings: false,
+        },
+        router,
+    )
+    .await;
+    let snapshot = remote
+        .read()
+        .await
+        .unwrap()
+        .response("trakt", None)
+        .unwrap()
+        .snapshot;
+    assert_eq!(
+        snapshot.watched.unwrap(),
+        json!({"movies":["tt1"],"episodes":["tt2:1:3"]})
+    );
+    assert_eq!(snapshot.items.len(), 2);
+    assert_eq!(snapshot.items[0]["at"], 140);
+    assert_eq!(snapshot.items[0]["played"], false);
+    assert_eq!(snapshot.items[1]["at"], 120);
+}
+
+#[tokio::test]
+async fn mdblist_oauth_uses_bearer_only_and_follows_header_cursors() {
+    let router = Router::new().fallback(get(
+        |headers: axum::http::HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+            assert_eq!(headers["authorization"], "Bearer access");
+            assert!(!query.contains_key("apikey"));
+            if query.contains_key("cursor") {
+                (
+                    [("x-next-cursor", "")],
+                    Json(json!({"movies":[{"ids":{"imdb":"tt2"}}]})),
+                )
+            } else {
+                (
+                    [("x-next-cursor", "next")],
+                    Json(
+                        json!({"movies":[{"ids":{"imdb":"tt1"}}],"shows":[{"ids":{"imdb":"tt3"}}]}),
+                    ),
+                )
+            }
+        },
+    ));
+    let mut remote = stub(
+        Mdblist,
+        Features {
+            history: true,
+            favourites: false,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    remote.session = Some(oauth::Session {
+        info: oauth::ClientInfo::new(Mdblist, "test".into(), String::new()),
+        tokens: Arc::new(Mutex::new(oauth::Tokens {
+            access: "access".into(),
+            refresh: "refresh".into(),
+            expires: u64::MAX,
+        })),
+        binding: "test".into(),
+        app: std::sync::Weak::new(),
+    });
+    let data = remote.read().await.unwrap();
+    assert_eq!(data.watched.unwrap()["movies"], json!(["tt1", "tt2"]));
+}
+
+#[tokio::test]
+async fn cursor_cycles_stop_before_repeating_a_page() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let router = Router::new().fallback(get(move || {
+        let n = counter.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if n > 3 {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+            Ok(Json(
+                json!({"movies":[],"next_cursor":if n.is_multiple_of(2) {"A"} else {"B"}}),
+            ))
+        }
+    }));
+    let remote = stub(Mdblist, WATCHLIST, router).await;
+    assert!(matches!(remote.read().await, Err(UP)));
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn pagination_preserves_cursor_encoding_and_missing_ids_do_not_drop_valid_rows() {
+    let router=Router::new().fallback(get(|Query(q):Query<HashMap<String,String>>|async move {
+        assert_eq!(q["limit"],"1000");
+        if let Some(cursor)=q.get("cursor") {
+            assert_eq!(cursor,"a+b&c=");
+            Json(json!({"shows":[{"ids":{"tvdb":"22"}},{"ids":{"simkl":23}}]}))
+        }else{
+            Json(json!({"movies":[{"ids":{"tmdb":21},"date_added":123}],"pagination":{"next_cursor":"a+b&c="}}))
+        }
+    }));
+    let remote = stub(Mdblist, WATCHLIST, router).await;
+    let data = remote.read().await.unwrap().watchlist.unwrap();
+    assert_eq!(
+        data,
+        json!([{"metaId":"tmdb:21","type":"movie","at":123},{"metaId":"tvdb:22","type":"series"}])
+            .as_array()
+            .unwrap()
+            .as_slice()
+    );
+}
+
+#[tokio::test]
+async fn inconsistent_page_counts_never_publish_partial_history() {
+    for count in ["-1", "invalid", "1001", "3"] {
+        let router = Router::new().fallback(get(
+            move |Query(q): Query<HashMap<String, String>>| async move {
+                let count = if q["page"] == "1" { count } else { "1" };
+                (
+                    [("x-pagination-page-count", count)],
+                    Json(json!([{"movie":{"ids":{"imdb":"tt1"}}}])),
+                )
+            },
+        ));
+        let remote = stub(Trakt, WATCHLIST, router).await;
+        assert!(
+            matches!(remote.read().await, Err(UP)),
+            "accepted count {count}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn numbered_pages_and_nested_season_ratings_are_merged() {
+    let router=Router::new().fallback(get(|uri:Uri,Query(q):Query<HashMap<String,String>>|async move {
+        let page=&q["page"];
+        let rows=if uri.path().ends_with("/seasons"){
+            json!([{"season":{"number":page.parse::<u32>().unwrap(),"show":{"ids":{"imdb":"tt123"}}},"rating_precise":7.5,"rated_at":123}])
+        }else{json!([])};
+        ([("x-pagination-page-count","2")],Json(rows))
+    }));
+    let remote = stub(
+        Trakt,
+        Features {
+            ratings: true,
+            favourites: false,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    let rows = remote.read().await.unwrap().ratings.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[1],
+        json!({"type":"series","season":2,"metaId":"tt123","rating":7.5,"at":123})
+    );
+}
+
+#[tokio::test]
+async fn upstream_timeouts_are_retryable_while_item_rejections_are_permanent() {
+    for (status, expected) in [
+        (401, 401),
+        (403, 403),
+        (408, 502),
+        (422, 422),
+        (429, 429),
+        (504, 502),
+        (302, 502),
+    ] {
+        let router =
+            Router::new().fallback(any(
+                move || async move { StatusCode::from_u16(status).unwrap() },
+            ));
+        let remote = stub(Trakt, WATCHLIST, router).await;
+        assert_eq!(
+            remote
+                .write("/sync/watchlist", json!({}))
+                .await
+                .unwrap_err()
+                .as_u16(),
+            expected
+        );
+    }
+    for (body, expected) in [
+        ("", Ok(())),
+        ("invalid", Err(UP)),
+        (
+            r#"{"errors":{"movies":1}}"#,
+            Err(StatusCode::UNPROCESSABLE_ENTITY),
+        ),
+        (
+            r#"{"error":"rejected"}"#,
+            Err(StatusCode::UNPROCESSABLE_ENTITY),
+        ),
+        (r#"{"errors":false,"errored":0}"#, Ok(())),
+    ] {
+        let remote = stub(
+            Mdblist,
+            WATCHLIST,
+            Router::new().fallback(any(move || async move { body })),
+        )
+        .await;
+        assert_eq!(
+            remote.write("/sync/watched/remove", json!({})).await,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_snapshots_fail_closed() {
+    for data in [
+        json!({}),
+        json!({"movies":[{}]}),
+        json!({"shows":true}),
+        json!({"movies":[{"ids":{"imdb":"tt1"},"rating":"invalid"}]}),
+    ] {
+        let router = Router::new().fallback(get(move || async move { Json(data) }));
+        let remote = stub(
+            Mdblist,
+            Features {
+                ratings: true,
+                favourites: false,
+                ..WATCHLIST
+            },
+            router,
+        )
+        .await;
+        assert!(matches!(remote.read().await, Err(UP)));
+    }
+}
+
+#[tokio::test]
+async fn simkl_existing_runtime_and_cached_anime_avoid_extra_requests() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let router = Router::new().fallback(get(move |uri: Uri| {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, Ordering::Relaxed);
+            let anime = json!({"ids":{"simkl":1,"imdb":"tt1"},"runtime":25});
+            Ok::<_, StatusCode>(Json(match uri.path() {
+                "/sync/activities" => json!({"all":"v1"}),
+                "/sync/all-items" => json!({"anime":[{"anime":anime,"status":"watching"}]}),
+                "/sync/playback" => json!([
+                    {"anime":{"ids":anime["ids"]},"episode":{"season":1,"number":2},"progress":30},
+                    {"movie":{"ids":{"simkl":2,"imdb":"tt2"}},"runtime":90,"progress":40},
+                    {"show":{"ids":{"imdb":"tt3"}},"episode":{"season":1,"number":1},"progress":50}
+                ]),
+                _ => return Err(StatusCode::TOO_MANY_REQUESTS),
+            }))
+        }
+    }));
+    let remote = stub(
+        Simkl,
+        Features {
+            progress: true,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    for _ in 0..2 {
+        let rows = remote.read().await.unwrap().items;
+        assert_eq!(rows[0]["durationMs"], 1_500_000);
+        assert_eq!(rows[1]["positionMs"], 2_160_000);
+        assert_eq!(rows[2]["progressPercent"], 50.0);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+}
+
+#[tokio::test]
+async fn malformed_simkl_library_cannot_clear_a_collection() {
+    for value in [
+        Value::Null,
+        json!([]),
+        json!({"error":"busy"}),
+        json!({"movies":{}}),
+        json!({"shows":[{}]}),
+    ] {
+        let router = Router::new()
+            .route(
+                "/sync/activities",
+                get(|| async { Json(json!({"all":"v1"})) }),
+            )
+            .fallback(get(move || async move { Json(value) }));
+        let remote = stub(Simkl, WATCHLIST, router).await;
+        assert!(matches!(remote.read().await, Err(UP)));
+        assert!(remote.cache.lock().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn series_scrobbles_have_service_specific_shapes_and_bounded_progress() {
+    for service in [Mdblist, Trakt, Simkl, Wetrakr] {
+        let router = Router::new().fallback(post(move |Json(body): Json<Value>| async move {
+            assert_eq!(body["progress"], 99.9);
+            assert_eq!(body["show"]["ids"]["tvdb"], 123);
+            if service == Mdblist {
+                assert_eq!(body["show"]["episode"], 4)
+            } else {
+                assert_eq!(body["episode"]["number"], 4)
+            }
+            StatusCode::NO_CONTENT
+        }));
+        let remote = stub(
+            service,
+            Features {
+                progress: true,
+                ..WATCHLIST
+            },
+            router,
+        )
+        .await;
+        let mut event:Event=serde_json::from_value(json!({"id":"a","at":1,"event":"pause","metaId":"tvdb:123","positionMs":150,"durationMs":100})).unwrap();
+        assert_eq!(remote.send("series", &event).await, Err(BAD));
+        event.episode = Some(4);
+        event.season = Some(0);
+        remote.send("series", &event).await.unwrap();
+        event.event = "rated".into();
+        if service == Simkl {
+            assert_eq!(
+                remote.send("series", &event).await,
+                Err(StatusCode::UNPROCESSABLE_ENTITY)
+            );
+        }
+        event.season = None;
+        assert_eq!(remote.send("series", &event).await, Err(BAD));
+        event.meta_id = "unknown".into();
+        assert_eq!(remote.send("movie", &event).await, Err(BAD));
+    }
+}

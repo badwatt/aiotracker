@@ -13,6 +13,8 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 pub mod mail;
 pub mod notify;
+#[cfg(test)]
+mod tests;
 
 pub type Result<T> = std::result::Result<T, StatusCode>;
 const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
@@ -76,11 +78,29 @@ pub struct Snapshot {
     pub ratings: Option<Vec<Value>>,
     pub items: Vec<Value>,
 }
+#[derive(Serialize)]
+struct PullResponse {
+    version: String,
+    #[serde(flatten)]
+    snapshot: Snapshot,
+}
 impl Snapshot {
-    fn response(mut self, source: &str, _since: Option<&str>) -> Result<Value> {
+    fn response(mut self, source: &str, _since: Option<&str>) -> Result<PullResponse> {
+        // Keep the latest play or resume point per video. Ties prefer playback
+        // (loaded first); duplicates must not consume the 500-item budget.
         self.items
-            .sort_by_key(|v| std::cmp::Reverse(v["at"].as_i64()));
-        self.items.truncate(500);
+            .sort_by_cached_key(|v| std::cmp::Reverse(v["at"].as_i64()));
+        let mut seen = std::collections::HashSet::new();
+        self.items = self
+            .items
+            .into_iter()
+            .filter(|item| {
+                item["videoId"]
+                    .as_str()
+                    .is_none_or(|id| seen.insert(id.to_owned()))
+            })
+            .take(500)
+            .collect();
         let mut hash = Sha256::new();
         hash.update(source);
         // Resume points change independently and must always be returned.
@@ -90,9 +110,10 @@ impl Snapshot {
         // Always return the complete blocks: AIOStreams records our version even
         // when its echo window skips a local edit, so honoring `since` here would
         // permanently hide that title until the tracker changes again.
-        let mut response = serde_json::to_value(self).map_err(|_| INTERNAL)?;
-        response["version"] = json!(version);
-        Ok(response)
+        Ok(PullResponse {
+            version,
+            snapshot: self,
+        })
     }
 }
 pub trait Tracker: Send + Sync + 'static {
@@ -106,28 +127,45 @@ pub trait Tracker: Send + Sync + 'static {
 }
 struct Account<T> {
     tracker: T,
-    write_lock: Mutex<()>,
+    write_lock: Arc<Mutex<()>>,
+}
+type Accounts<T> = HashMap<String, Arc<Account<T>>>;
+
+fn replace_tracker<T>(accounts: &mut Accounts<T>, key: String, tracker: T) {
+    // The delivery key is the manifest, not the current OAuth connection.
+    let write_lock = accounts
+        .get(&key)
+        .map(|a| a.write_lock.clone())
+        .unwrap_or_default();
+    accounts.insert(
+        key,
+        Arc::new(Account {
+            tracker,
+            write_lock,
+        }),
+    );
 }
 pub struct App<T> {
     db: Mutex<Connection>,
-    accounts: tokio::sync::RwLock<HashMap<String, Arc<Account<T>>>>,
+    accounts: tokio::sync::RwLock<Accounts<T>>,
     notifier: std::sync::RwLock<Option<Arc<notify::Notifier>>>,
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
 impl<T: Tracker> App<T> {
-    pub fn new(db: Connection) -> rusqlite::Result<Arc<Self>> {
-        let oauth_schema: Option<String> = db
+    pub fn new(mut db: Connection) -> rusqlite::Result<Arc<Self>> {
+        let tx = db.transaction()?;
+        let oauth_schema: Option<String> = tx
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='oauth'",
                 [],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
         match oauth_schema.as_deref() {
             Some(sql) if sql.to_ascii_uppercase().contains("UNIQUE") => {
-                db.execute_batch(
+                tx.execute_batch(
                     "DROP TRIGGER IF EXISTS remove_oauth;
                     ALTER TABLE oauth RENAME TO oauth_legacy;
                     CREATE TABLE oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT NOT NULL);
@@ -136,13 +174,13 @@ impl<T: Tracker> App<T> {
                 )?;
             }
             None => {
-                db.execute_batch(
+                tx.execute_batch(
                     "CREATE TABLE oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT NOT NULL);",
                 )?;
             }
             _ => {}
         }
-        db.execute_batch(
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event));
             CREATE INDEX IF NOT EXISTS expiry ON delivered(created);
             CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
@@ -155,6 +193,7 @@ impl<T: Tracker> App<T> {
               DELETE FROM active_trackers WHERE access=old.access;
             END;",
         )?;
+        tx.commit()?;
         Ok(Arc::new(Self {
             db: Mutex::new(db),
             accounts: Default::default(),
@@ -162,13 +201,7 @@ impl<T: Tracker> App<T> {
         }))
     }
     pub async fn install(&self, token: &str, tracker: T) {
-        self.accounts.write().await.insert(
-            digest(token),
-            Arc::new(Account {
-                tracker,
-                write_lock: Mutex::new(()),
-            }),
-        );
+        replace_tracker(&mut *self.accounts.write().await, digest(token), tracker);
     }
     async fn account(&self, token: &str) -> Result<Arc<Account<T>>> {
         self.accounts
@@ -222,41 +255,31 @@ impl<T: Tracker> App<T> {
         Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
     }
     pub async fn alert(&self, account_key: &str, subject: &str, detail: &str) {
-        let notifier = self.notifier.read().ok().and_then(|guard| guard.clone());
-        let Some(notifier) = notifier else { return };
+        let Some(notifier) = self.notifier() else {
+            return;
+        };
         let settings = {
             let db = self.db.lock().await;
-            let row: Option<(String, i64)> = match db
-                .query_row(
-                    "SELECT config,last_sent FROM alerts WHERE account=?",
-                    [account_key],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-            {
-                Ok(row) => row,
-                Err(_) => return,
-            };
-            let Some((raw, last_sent)) = row else { return };
+            let Ok(raw) = db.query_row(
+                "SELECT config FROM alerts WHERE account=? AND (last_sent<=unixepoch()-300 OR last_sent>unixepoch())",
+                [account_key],
+                |r| r.get::<_, String>(0),
+            ) else { return };
             let Ok(settings) = serde_json::from_str::<notify::NotificationSettings>(&raw) else {
                 return;
             };
-            if !settings.enabled() {
+            if !settings.enabled() || settings.validate().is_err() {
                 return;
             }
-            let now: i64 = db
-                .query_row("SELECT unixepoch()", [], |r| r.get(0))
-                .unwrap_or(0);
-            if now.saturating_sub(last_sent) < 300 {
-                return;
-            }
-            if db
-                .execute(
-                    "UPDATE alerts SET last_sent=? WHERE account=?",
-                    params![now, account_key],
-                )
-                .is_err()
-            {
+            // Atomically claim this window only for the configuration we validated.
+            if !matches!(
+                db.execute(
+                    "UPDATE alerts SET last_sent=unixepoch() WHERE account=? AND config=?
+                 AND (last_sent<=unixepoch()-300 OR last_sent>unixepoch())",
+                    params![account_key, raw],
+                ),
+                Ok(1)
+            ) {
                 return;
             }
             settings
@@ -314,10 +337,14 @@ async fn pull<T: Tracker>(
     State(app): State<Arc<App<T>>>,
     Path(token): Path<String>,
     Query(q): Query<Since>,
-) -> Result<Json<Value>> {
+) -> Result<Json<PullResponse>> {
     let account = app.account(&token).await?;
     let t = &account.tracker;
-    let snapshot = match t.read().await {
+    // Leave time for serialization before AIOStreams' 20s pull deadline.
+    let read = tokio::time::timeout(Duration::from_secs(18), t.read())
+        .await
+        .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
+    let snapshot = match read {
         Ok(snapshot) => snapshot,
         Err(error) => {
             app.alert(
@@ -360,64 +387,58 @@ async fn push<T: Tracker>(
         }
     }
     let key = digest(&token);
-    // Serialize only writes for this account; never hold SQLite during network I/O.
-    let _guard = account.write_lock.lock().await;
-    let seen: bool = app
-        .db
-        .lock()
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(13);
+    let guard = tokio::time::timeout_at(deadline, account.write_lock.clone().lock_owned())
         .await
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM delivered WHERE account=? AND event=?)",
-            params![key, e.id],
-            |r| r.get(0),
-        )
-        .map_err(|_| INTERNAL)?;
-    if !seen {
-        match tokio::time::timeout(Duration::from_secs(13), tracker.send(&kind, &e)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(status)) => {
-                eprintln!(
-                    "watch_state push {}/{} failed: {}",
-                    tracker.name(),
-                    e.event,
-                    status.as_u16()
-                );
-                app.alert(
-                    &key,
-                    "AIOTracker: error enviando evento",
-                    &format!(
-                        "{}/{} devolvio HTTP {}",
-                        tracker.name(),
-                        e.event,
-                        status.as_u16()
-                    ),
-                )
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+    // A queued request must not use a revoked or superseded connection.
+    if !Arc::ptr_eq(&account, &app.account(&token).await?) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let seen: bool = app.db.lock().await.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivered WHERE account=? AND event=? AND created>=unixepoch()-604800)",
+        params![key, e.id], |r| r.get(0),
+    ).map_err(|_| INTERNAL)?;
+    if seen {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+
+    // Only dispatched writes outlive a disconnected caller. Keep the lock until
+    // the receipt is durable so a retry cannot race an accepted remote write.
+    tokio::spawn(async move {
+        let _guard = guard;
+        let tracker = &account.tracker;
+        let result = tokio::time::timeout_at(deadline, tracker.send(&kind, &e))
+            .await
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
+        if let Err(status) = result {
+            let detail = format!(
+                "{}/{} devolvio HTTP {}",
+                tracker.name(),
+                e.event,
+                status.as_u16()
+            );
+            eprintln!("watch_state push {detail}");
+            app.alert(&key, "AIOTracker: error enviando evento", &detail)
                 .await;
-                return Err(status);
-            }
-            Err(_) => {
-                eprintln!(
-                    "watch_state push {}/{} failed: timeout",
-                    tracker.name(),
-                    e.event
-                );
-                app.alert(
-                    &key,
-                    "AIOTracker: error enviando evento",
-                    &format!("{}/{} supero el tiempo de espera", tracker.name(), e.event),
-                )
-                .await;
-                return Err(StatusCode::GATEWAY_TIMEOUT);
-            }
+            return Err(status);
         }
         let db = app.db.lock().await;
         db.execute(
-            "INSERT INTO delivered(account,event) VALUES(?,?)",
+            "INSERT INTO delivered(account,event) VALUES(?,?)
+             ON CONFLICT(account,event) DO UPDATE SET created=unixepoch()",
             params![key, e.id],
         )
         .map_err(|_| INTERNAL)?;
-        db.execute("DELETE FROM delivered WHERE created<unixepoch()-604800", [])
-            .map_err(|_| INTERNAL)?;
-    }
-    Ok(StatusCode::NO_CONTENT)
+        // Maintenance failure must not turn a committed delivery into a retry.
+        if db
+            .execute("DELETE FROM delivered WHERE created<unixepoch()-604800", [])
+            .is_err()
+        {
+            eprintln!("delivery receipt cleanup failed");
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(|_| INTERNAL)?
 }
