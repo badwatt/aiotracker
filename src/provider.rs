@@ -46,6 +46,7 @@ pub struct Remote {
     http: Client,
     base: String,
     cache: Mutex<Option<import::SimklCache>>,
+    pub(crate) session: Option<oauth::Session>,
 }
 impl Remote {
     pub fn new(cfg: Config) -> std::result::Result<Self, &'static str> {
@@ -73,7 +74,12 @@ impl Remote {
             http,
             base,
             cache: Mutex::new(None),
+            session: None,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn test_origin(&mut self, base: &str) {
+        self.base = base.into();
     }
     fn request(&self, path: &str, body: Option<&Value>) -> RequestBuilder {
         let url = format!("{}{path}", self.base);
@@ -81,21 +87,48 @@ impl Remote {
             Some(v) => self.http.post(url).json(v),
             None => self.http.get(url),
         };
-        if self.cfg.service == Mdblist {
+        if self.cfg.service == Mdblist && self.session.is_none() {
             return req.query(&[("apikey", &self.cfg.token)]);
         }
         let key = self.cfg.service.key();
-        let req = req
-            .bearer_auth(&self.cfg.token)
-            .header(format!("{key}-api-key"), &self.cfg.client_id);
+        let req = if self.session.is_none() {
+            req.bearer_auth(&self.cfg.token)
+        } else {
+            req
+        };
+        if self.cfg.service == Mdblist {
+            return req;
+        }
+        let req = req.header(format!("{key}-api-key"), &self.cfg.client_id);
         match self.cfg.service {
             Trakt => req.header("trakt-api-version", "2"),
             Wetrakr => req.header("wetrakr-api-version", "1"),
+            Simkl => req.query(&[
+                ("app-name", "aiotracker"),
+                ("app-version", env!("CARGO_PKG_VERSION")),
+            ]),
             _ => req,
         }
     }
     async fn execute(&self, req: RequestBuilder) -> Result<reqwest::Response> {
-        let res = req.send().await.map_err(|_| UP)?;
+        let res = if let Some(session) = &self.session {
+            let token = session.bearer(&self.http, None).await?;
+            let response = req
+                .try_clone()
+                .ok_or(INTERNAL)?
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|_| UP)?;
+            if response.status() == StatusCode::UNAUTHORIZED {
+                let renewed = session.bearer(&self.http, Some(&token)).await?;
+                req.bearer_auth(renewed).send().await.map_err(|_| UP)?
+            } else {
+                response
+            }
+        } else {
+            req.send().await.map_err(|_| UP)?
+        };
         match res.status().as_u16() {
             200..=299 => Ok(res),
             401 | 403 | 429 => Err(res.status()),

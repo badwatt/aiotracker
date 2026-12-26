@@ -17,7 +17,7 @@ fn flag(name: &str, default: bool) -> Result<bool, String> {
         Err(_) => Err(format!("invalid {name}")),
     }
 }
-fn headless() -> Result<(String, Remote), String> {
+fn headless() -> Result<(String, Config), String> {
     let token = setting("MANIFEST_TOKEN");
     if token.len() < 32
         || !token
@@ -34,17 +34,17 @@ fn headless() -> Result<(String, Remote), String> {
         favourites: flag("SYNC_FAVOURITES", true)?,
         ratings: flag("SYNC_RATINGS", true)?,
     };
-    let remote = Remote::new(Config {
+    let cfg = Config {
         service,
         features,
         client_id: setting(&format!("{prefix}_CLIENT_ID")),
-        token: if service == Service::Mdblist {
+        token: if service == Service::Mdblist && setting("MDBLIST_REFRESH_TOKEN").is_empty() {
             setting("MDBLIST_API_KEY")
         } else {
             setting(&format!("{prefix}_ACCESS_TOKEN"))
         },
-    })?;
-    Ok((token, remote))
+    };
+    Ok((token, cfg))
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -60,8 +60,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
     } else {
-        let (token, remote) = headless()?;
-        app.install(&token, remote).await;
+        let (token, cfg) = headless()?;
+        let refresh = setting(&format!(
+            "{}_REFRESH_TOKEN",
+            cfg.service.key().to_uppercase()
+        ));
+        if refresh.is_empty() {
+            app.install(&token, Remote::new(cfg)?).await;
+        } else {
+            app.install_refreshable(&token, cfg, refresh, setting("OAUTH_REDIRECT_URI"))
+                .await?;
+        }
         app.router()
     };
     let listener = tokio::net::TcpListener::bind(

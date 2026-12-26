@@ -28,7 +28,16 @@ async fn only_addon_routes_exist() {
         .unwrap();
     let base = format!("http://{}", line.split_whitespace().last().unwrap());
     let client = reqwest::Client::new();
-    for route in ["", "login", "register", "admin", "configure", "users"] {
+    for route in [
+        "",
+        "login",
+        "register",
+        "admin",
+        "configure",
+        "users",
+        "oauth/start",
+        "oauth/callback/trakt",
+    ] {
         let url = format!("{base}/{route}");
         for req in [client.get(&url), client.post(&url)] {
             assert_eq!(req.send().await.unwrap().status(), 404)

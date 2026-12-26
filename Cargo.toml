@@ -14,6 +14,7 @@ sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 askama = { version = "0.14", default-features = false, features = ["derive", "std"] }
 getrandom = "0.3"
+base64 = "0.22"
 
 [profile.release]
 lto = "thin"

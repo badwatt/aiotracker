@@ -8,11 +8,29 @@
 </style></head><body>
 <header><strong>AIOTracker</strong><span>watch_state / v2</span></header>
 <main>
+{% if !authorization.is_empty() %}
+<h1>Autoriza el acceso</h1>
+<p>Continúa en el sitio del proveedor para permitir que AIOTracker lea y actualice tu biblioteca. Vuelve en este navegador antes de diez minutos.</p>
+<p><a style="color:var(--lime)" href="{{ authorization }}">Continuar con el proveedor →</a></p>
+{% else %}
 {% if !message.is_empty() %}<output>{{ message }}<code>{{ secret }}{{ manifest }}</code></output>{% endif %}
 {% if !users.is_empty() %}<ul>{% for user in users %}<li>{{ user }}</li>{% endfor %}</ul>{% endif %}
 <h1>Sincroniza AIOStreams</h1>
 <p>Conecta una cuenta por perfil. La lista de pendientes aparecerá en Favourites y las reproducciones en Activity.</p>
 {% if registration %}<details><summary>Crear una cuenta</summary><form method="post" action="/register"><label>Nombre de usuario<input name="name" autocomplete="username" pattern="[A-Za-z0-9_\-]{1,40}" required></label><small>Hasta 40 letras latinas sin acentos, números, guiones o guiones bajos.</small><button>Obtener clave personal</button></form></details>{% else %}<p>Registro cerrado. Pide tu clave personal al administrador.</p>{% endif %}
+{% if !providers.is_empty() %}
+<form method="post" action="/oauth/start" class="grid">
+<label>Clave personal de AIOTracker<input type="password" name="key" required autocomplete="current-password"></label>
+<label>Servicio<select name="service">{% for name in providers %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></label>
+<fieldset class="options"><legend>Qué sincronizar</legend>
+<label><input name="favourites" type="checkbox" checked>Favoritos</label>
+<label><input name="history" type="checkbox" checked>Historial</label>
+<label><input name="progress" type="checkbox" checked>Continuar viendo</label>
+<label><input name="ratings" type="checkbox" checked>Valoraciones</label>
+<small>Al autorizar, sustituirás la configuración anterior.</small></fieldset>
+<button>Conectar con OAuth</button></form>
+<details><summary>Configurar un token manualmente</summary>
+{% endif %}
 <form method="post" action="/configure" class="grid">
 <label>Clave personal de AIOTracker<input type="password" name="key" required autocomplete="current-password"></label>
 <label>Servicio<select name="service"><option value="trakt">Trakt</option><option value="wetrakr">WeTrakr</option><option value="simkl">Simkl</option><option value="mdblist">MDBList</option></select></label>
@@ -25,8 +43,10 @@
 <label><input name="ratings" type="checkbox" checked>Valoraciones</label>
 <small>Selecciona al menos una opción. Al guardar se sustituye la configuración anterior.</small></fieldset>
 <button>Guardar y obtener URL</button></form>
+{% if !providers.is_empty() %}</details>{% endif %}
 <details><summary>Administrar usuarios</summary><form method="post" action="/admin">
 <label>Clave de administración<input name="key" type="password" autocomplete="current-password" required></label>
 <label>Acción<select name="action"><option value="list">Listar usuarios</option><option value="create">Crear usuario</option><option value="revoke">Eliminar usuario y revocar URL</option></select></label>
 <label>Usuario <small>· solo para crear o eliminar</small><input name="name" maxlength="40" autocomplete="off"></label><button>Aplicar acción</button></form></details>
+{% endif %}
 </main><footer>AIOTracker / Servidor propio</footer></body></html>

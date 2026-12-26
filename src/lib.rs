@@ -61,6 +61,7 @@ pub struct Event {
     #[serde(default)]
     pub played: bool,
 }
+mod oauth;
 pub mod provider;
 pub mod web;
 #[derive(Default, Serialize, Clone)]
@@ -116,7 +117,8 @@ fn digest(s: &str) -> String {
 }
 impl<T: Tracker> App<T> {
     pub fn new(db: Connection) -> rusqlite::Result<Arc<Self>> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event)); CREATE INDEX IF NOT EXISTS expiry ON delivered(created);")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event)); CREATE INDEX IF NOT EXISTS expiry ON delivered(created);
+        CREATE TABLE IF NOT EXISTS oauth(binding TEXT PRIMARY KEY, tokens TEXT NOT NULL, owner TEXT UNIQUE NOT NULL);")?;
         Ok(Arc::new(Self {
             db: Mutex::new(db),
             accounts: Default::default(),
