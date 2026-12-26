@@ -74,13 +74,16 @@ main{margin-block:clamp(2rem,8vh,5rem)}.auth{max-width:24rem;margin:clamp(3rem,1
 <label><input name="email_enabled" type="checkbox"{% if notify.email_enabled %} checked{% endif %}{% if !smtp %} disabled{% endif %}> Email</label>
 {% if smtp %}<label>Correo para avisos<input name="email" type="email" value="{{ notify.email }}" required maxlength="254"></label>{% else %}<small>El email no está disponible: configura SMTP_HOST y SMTP_FROM en el servidor.</small>{% endif %}
 <label><input name="ntfy_enabled" type="checkbox"{% if notify.ntfy_enabled %} checked{% endif %}> ntfy</label>
-<label>URL de ntfy<input name="ntfy_url" type="url" value="{{ notify.ntfy_url }}" placeholder="https://ntfy.sh/mi-tema" maxlength="2048"></label>
+<label>Servidor o URL de ntfy<input name="ntfy_url" type="url" value="{{ notify.ntfy_url }}" placeholder="https://ntfy.sh" maxlength="2048"></label>
+<label>Topic de ntfy<input name="ntfy_topic" type="text" value="{{ notify.ntfy_topic }}" placeholder="mi-tema" maxlength="64" pattern="[A-Za-z0-9_-]+"></label>
+<small>Indica servidor y topic (por ejemplo https://ntfy.sh + mi-tema), o una URL completa en el servidor y deja el topic vacío.</small>
 <label>Token de ntfy (opcional)<input name="ntfy_token" type="password" placeholder="{% if notify.ntfy_token.is_empty() %}Sin token{% else %}Configurado; déjalo en blanco para conservarlo{% endif %}" autocomplete="off" maxlength="512"></label>
 <label><input name="webhook_enabled" type="checkbox"{% if notify.webhook_enabled %} checked{% endif %}> Webhook JSON</label>
 <label>URL del webhook<input name="webhook_url" type="url" value="{{ notify.webhook_url }}" placeholder="https://..." maxlength="2048"></label>
 </fieldset>
-<button>Guardar notificaciones</button></form>
-<small>Se avisa cuando falla la lectura o el envío de eventos al tracker, como máximo una vez cada 5 minutos por cuenta. No se incluyen tokens ni datos privados.</small>
+<button name="action" value="save">Guardar notificaciones</button>
+<button name="action" value="test">Enviar notificación de prueba</button></form>
+<small>La prueba guarda la configuración y se envía a todos los canales activos (email, ntfy y webhook). Se avisa cuando falla la lectura o el envío de eventos al tracker, como máximo una vez cada 5 minutos por cuenta. No se incluyen tokens ni datos privados.</small>
 </details>
 {% if admin %}<details class="foot"><summary>Administrar usuarios</summary>
 <form class="stack" method="post" action="/admin"><input type="hidden" name="action" value="invite">

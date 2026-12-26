@@ -1390,7 +1390,8 @@ async fn notification_settings_and_error_alerts() {
     let form = vec![
         ("email", "alerts@example.org".to_string()),
         ("email_enabled", "on".to_string()),
-        ("ntfy_url", format!("{hooks}/ntfy")),
+        ("ntfy_url", hooks.clone()),
+        ("ntfy_topic", "ntfy".to_string()),
         ("ntfy_token", "secret-token".to_string()),
         ("ntfy_enabled", "on".to_string()),
         ("webhook_url", format!("{hooks}/webhook")),
@@ -1415,10 +1416,12 @@ async fn notification_settings_and_error_alerts() {
     let settings = app.alert_settings(&manifest).await.unwrap().unwrap();
     assert_eq!(settings.email, "alerts@example.org");
     assert!(settings.email_enabled && settings.ntfy_enabled && settings.webhook_enabled);
+    assert_eq!(settings.ntfy_topic, "ntfy");
+    assert_eq!(settings.ntfy_endpoint(), format!("{hooks}/ntfy"));
     assert_eq!(settings.ntfy_token, "secret-token");
 
     let mut keep_token = form.clone();
-    keep_token[3].1.clear();
+    keep_token[4].1.clear();
     let response = http
         .post(format!("{site}/notifications"))
         .header("origin", base)
@@ -1436,6 +1439,69 @@ async fn notification_settings_and_error_alerts() {
             .ntfy_token,
         "secret-token"
     );
+
+    let mut test_form = form.clone();
+    test_form.push(("action", "test".to_string()));
+    let tested = http
+        .post(format!("{site}/notifications"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&test_form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tested.status(), 200);
+    assert!(
+        tested
+            .text()
+            .await
+            .unwrap()
+            .contains("Prueba enviada por email, ntfy, webhook.")
+    );
+    for _ in 0..100 {
+        if !ntfy_hits.lock().await.is_empty()
+            && !webhook_hits.lock().await.is_empty()
+            && !messages.lock().await.is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let ntfy = ntfy_hits.lock().await;
+        let (headers, body) = ntfy.first().expect("ntfy test");
+        assert_eq!(
+            headers.get("title").unwrap().to_str().unwrap(),
+            "AIOTracker: notificacion de prueba"
+        );
+        assert_eq!(
+            headers.get("authorization").unwrap().to_str().unwrap(),
+            "Bearer secret-token"
+        );
+        assert!(body.contains("Notificacion de prueba"));
+        let webhook = webhook_hits.lock().await;
+        let payload: serde_json::Value =
+            serde_json::from_str(webhook.first().expect("webhook test")).unwrap();
+        assert!(
+            payload["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Notificacion de prueba")
+        );
+        let mails = messages.lock().await;
+        assert!(
+            mails
+                .iter()
+                .any(|body| decode_qp(body).contains("Notificacion de prueba")),
+            "expected test email, got {mails:?}"
+        );
+        drop(ntfy);
+        drop(webhook);
+        drop(mails);
+        ntfy_hits.lock().await.clear();
+        webhook_hits.lock().await.clear();
+        messages.lock().await.clear();
+    }
 
     let upstream =
         listen(Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })).await;

@@ -96,12 +96,14 @@ Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al com
 Cada usuario puede activar avisos en **Notificaciones** dentro de su panel. Canales disponibles:
 
 - **Email:** usa el `SMTP_*` configurado en el servidor y el correo indicado en el formulario.
-- **ntfy:** URL del tema (por ejemplo `https://ntfy.sh/mi-tema` o un servidor propio) y token opcional en `Authorization: Bearer`.
+- **ntfy:** servidor o URL de ntfy y topic (por ejemplo `https://ntfy.sh` + `mi-tema`; también acepta una URL completa con el topic y el campo topic vacío) y token opcional en `Authorization: Bearer`.
 - **Webhook JSON:** `POST` con `{"service":"AIOTracker","subject":"...","detail":"..."}` a la URL indicada.
+
+El botón **Enviar notificación de prueba** guarda la configuración y envía una prueba a todos los canales activos (email, ntfy y webhook), mostrando si alguno falló.
 
 Se envía un aviso cuando falla la lectura del historial (`pull`) o el envío de un evento (`push`) al tracker activo, incluidos errores HTTP, de OAuth y timeouts. El aviso incluye tracker, operación y estado; nunca tokens ni cuerpos de petición. Hay un límite de un aviso cada 5 minutos por cuenta para evitar ráfagas.
 
-En modo headless, configura los canales con `NOTIFY_EMAIL`, `NTFY_URL`, `NTFY_TOKEN` y `NOTIFY_WEBHOOK`. `NOTIFY_EMAIL` requiere `SMTP_HOST` y `SMTP_FROM`; las URLs deben ser `http` o `https`.
+En modo headless, configura los canales con `NOTIFY_EMAIL`, `NTFY_URL`, `NTFY_TOPIC`, `NTFY_TOKEN` y `NOTIFY_WEBHOOK`. `NOTIFY_EMAIL` requiere `SMTP_HOST` y `SMTP_FROM`; las URLs deben ser `http` o `https`.
 
 ## Añadir directamente en AIOStreams
 

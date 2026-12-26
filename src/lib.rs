@@ -178,6 +178,9 @@ impl<T: Tracker> App<T> {
             .cloned()
             .ok_or(StatusCode::NOT_FOUND)
     }
+    pub fn notifier(&self) -> Option<Arc<notify::Notifier>> {
+        self.notifier.read().ok().and_then(|guard| guard.clone())
+    }
     pub fn set_notifier(&self, notifier: Option<Arc<notify::Notifier>>) {
         if let Ok(mut guard) = self.notifier.write() {
             *guard = notifier;
@@ -260,7 +263,13 @@ impl<T: Tracker> App<T> {
         };
         let subject = subject.to_owned();
         let detail = detail.to_owned();
-        tokio::spawn(async move { notifier.send(&settings, &subject, &detail).await });
+        tokio::spawn(async move {
+            for (channel, result) in notifier.send(&settings, &subject, &detail).await {
+                if let Err(error) = result {
+                    eprintln!("notification {channel} failed: {error}");
+                }
+            }
+        });
     }
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()

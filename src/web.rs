@@ -561,9 +561,11 @@ async fn manage(State(w): State<Arc<Web>>, h: HeaderMap, Form(f): Form<Admin>) -
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct NotificationForm {
+    action: Option<String>,
     email: String,
     email_enabled: Option<String>,
     ntfy_url: String,
+    ntfy_topic: String,
     ntfy_token: String,
     ntfy_enabled: Option<String>,
     webhook_url: String,
@@ -606,6 +608,11 @@ async fn notifications(
         .await
         .map_err(|_| INTERNAL)?;
     let ntfy_enabled = f.ntfy_enabled.is_some();
+    let ntfy_topic = f.ntfy_topic.trim().to_string();
+    let mut ntfy_url = f.ntfy_url.trim().to_string();
+    if ntfy_enabled && !ntfy_topic.is_empty() && ntfy_url.is_empty() {
+        ntfy_url = "https://ntfy.sh".into();
+    }
     let ntfy_token = if !f.ntfy_token.trim().is_empty() {
         f.ntfy_token.trim().to_string()
     } else if ntfy_enabled {
@@ -616,7 +623,8 @@ async fn notifications(
     let settings = NotificationSettings {
         email,
         email_enabled,
-        ntfy_url: f.ntfy_url.trim().into(),
+        ntfy_url,
+        ntfy_topic,
         ntfy_token,
         ntfy_enabled,
         webhook_url: f.webhook_url.trim().into(),
@@ -626,6 +634,7 @@ async fn notifications(
         let reason = match error {
             "invalid notification email" => "correo no válido",
             "invalid ntfy URL" => "URL de ntfy no válida",
+            "invalid ntfy topic" => "topic de ntfy no válido (solo letras, números, _ y -)",
             "invalid webhook URL" => "URL de webhook no válida",
             _ => error,
         };
@@ -640,6 +649,63 @@ async fn notifications(
         .set_alert_settings(&manifest, &settings)
         .await
         .map_err(|_| INTERNAL)?;
+    if f.action.as_deref() == Some("test") {
+        if !settings.enabled() {
+            return dashboard(
+                &w,
+                user,
+                "Notificaciones guardadas. Activa al menos un canal para enviar una prueba.",
+            )
+            .await;
+        }
+        let Some(notifier) = w.app.notifier() else {
+            return dashboard(
+                &w,
+                user,
+                "Notificaciones guardadas, pero el envío de pruebas no está disponible.",
+            )
+            .await;
+        };
+        let report = notifier
+            .send(
+                &settings,
+                "AIOTracker: notificacion de prueba",
+                "Notificacion de prueba de AIOTracker. Los avisos de error llegaran a este canal.",
+            )
+            .await;
+        let sent: Vec<&str> = report
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .map(|(channel, _)| *channel)
+            .collect();
+        let failed: Vec<String> = report
+            .iter()
+            .filter_map(|(channel, result)| {
+                result
+                    .as_ref()
+                    .err()
+                    .map(|error| format!("{channel}: {error}"))
+            })
+            .collect();
+        let message = if failed.is_empty() {
+            format!(
+                "Notificaciones guardadas. Prueba enviada por {}.",
+                sent.join(", ")
+            )
+        } else if sent.is_empty() {
+            format!(
+                "Notificaciones guardadas. La prueba falló: {}.",
+                failed.join("; ")
+            )
+        } else {
+            format!(
+                "Notificaciones guardadas. Prueba enviada por {}; falló: {}.",
+                sent.join(", "),
+                failed.join("; ")
+            )
+        };
+        return dashboard(&w, user, &message).await;
+    }
     dashboard(&w, user, "Notificaciones guardadas.").await
 }
 #[derive(Deserialize)]

@@ -68,9 +68,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             mailer.clone(),
         ))));
         let notify_email = setting("NOTIFY_EMAIL").trim().to_string();
-        let ntfy_url = setting("NTFY_URL").trim().to_string();
+        let mut ntfy_url = setting("NTFY_URL").trim().to_string();
+        let ntfy_topic = setting("NTFY_TOPIC").trim().to_string();
         let notify_webhook = setting("NOTIFY_WEBHOOK").trim().to_string();
-        if !notify_email.is_empty() || !ntfy_url.is_empty() || !notify_webhook.is_empty() {
+        if !ntfy_topic.is_empty() && ntfy_url.is_empty() {
+            ntfy_url = "https://ntfy.sh".into();
+        }
+        if !notify_email.is_empty()
+            || !ntfy_url.is_empty()
+            || !ntfy_topic.is_empty()
+            || !notify_webhook.is_empty()
+        {
             if !notify_email.is_empty() && mailer.is_none() {
                 return Err("NOTIFY_EMAIL requires SMTP_HOST and SMTP_FROM".into());
             }
@@ -78,8 +86,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 email: notify_email.clone(),
                 email_enabled: !notify_email.is_empty(),
                 ntfy_url: ntfy_url.clone(),
+                ntfy_topic: ntfy_topic.clone(),
                 ntfy_token: setting("NTFY_TOKEN").trim().to_string(),
-                ntfy_enabled: !ntfy_url.is_empty(),
+                ntfy_enabled: !ntfy_url.is_empty() || !ntfy_topic.is_empty(),
                 webhook_url: notify_webhook.clone(),
                 webhook_enabled: !notify_webhook.is_empty(),
             };
