@@ -1256,7 +1256,64 @@ async fn connect_multiple_trackers_and_select_active() {
         app.account(&manifest).await.unwrap().tracker.name(),
         "trakt"
     );
+    let csp = select.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let html = select.text().await.unwrap();
+    let script = html
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
+    assert!(csp.contains(&format!("'sha256-{hash}'")));
+    assert!(!html.contains("type=\"checkbox\""));
+
+    let save = |service, history| {
+        http.post(format!("{site}/sync"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(&[
+                ("service", service),
+                ("history", history),
+                ("ratings", "off"),
+            ])
+            .send()
+    };
+    assert_eq!(save("wetrakr", "on").await.unwrap().status(), 409);
+    assert!(
+        save("trakt", "off")
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("Selecciona al menos una opción")
+    );
+    assert!(
+        save("trakt", "on")
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("Sincronización guardada.")
+    );
+    let features = app.account(&manifest).await.unwrap().tracker.features();
+    assert!(features.history && !features.ratings && !features.progress && !features.favourites);
     let db = app.db.lock().await;
+    let persisted: String = db
+        .query_row(
+            "SELECT config FROM connections WHERE service='trakt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let cfg: Config = serde_json::from_str(&persisted).unwrap();
+    assert!(cfg.features.history && !cfg.features.ratings);
     assert_eq!(
         db.query_row("SELECT service FROM active_trackers", [], |r| r
             .get::<_, String>(0))

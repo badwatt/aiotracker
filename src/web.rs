@@ -48,7 +48,7 @@ struct Page {
     users: Vec<String>,
     legacy: Vec<String>,
     admin: bool,
-    settings: Option<Features>,
+    active_key: String,
     smtp: bool,
     verified: bool,
     notify: NotificationSettings,
@@ -328,6 +328,7 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/admin", post(manage))
         .route("/notifications", post(notifications))
         .route("/select", post(select_provider))
+        .route("/sync", post(save_sync))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));
     if web.registration {
@@ -354,7 +355,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-pPR32Yh4VNipCl/xuVBrP9lMkwczP3GoNGKafny6GmE='; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-0An/6PMVKbSk3e7pGcsiMQY38qE+wKKBcDCJG+qn0dc='; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
@@ -442,7 +443,7 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             let cfg = &configs[key];
             page.connected = name.into();
             page.manifest = format!("{}/{manifest}/manifest.json", w.base);
-            page.settings = Some(cfg.features);
+            page.active_key = key.into();
             page.fav = cfg.features.favourites;
             page.hist = cfg.features.history;
             page.prog = cfg.features.progress;
@@ -573,7 +574,7 @@ async fn notifications(
     Form(f): Form<NotificationForm>,
 ) -> Result<Response> {
     let user = w.user(&headers).await?;
-    let email_enabled = f.email_enabled.is_some();
+    let email_enabled = enabled(&f.email_enabled);
     if email_enabled && w.mail.is_none() {
         return dashboard(
             &w,
@@ -603,7 +604,7 @@ async fn notifications(
         .alert_settings(&manifest)
         .await
         .map_err(|_| INTERNAL)?;
-    let ntfy_enabled = f.ntfy_enabled.is_some();
+    let ntfy_enabled = enabled(&f.ntfy_enabled);
     let ntfy_topic = f.ntfy_topic.trim().to_string();
     let mut ntfy_url = f.ntfy_url.trim().to_string();
     if ntfy_enabled && !ntfy_topic.is_empty() && ntfy_url.is_empty() {
@@ -624,7 +625,7 @@ async fn notifications(
         ntfy_token,
         ntfy_enabled,
         webhook_url: f.webhook_url.trim().into(),
-        webhook_enabled: f.webhook_enabled.is_some(),
+        webhook_enabled: enabled(&f.webhook_enabled),
     };
     if let Err(error) = settings.validate() {
         let reason = match error {
@@ -712,6 +713,19 @@ struct Settings {
     favourites: Option<String>,
     ratings: Option<String>,
 }
+fn enabled(value: &Option<String>) -> bool {
+    value.as_deref().is_some_and(|v| v != "off")
+}
+impl Settings {
+    fn features(&self) -> Features {
+        Features {
+            history: enabled(&self.history),
+            progress: enabled(&self.progress),
+            favourites: enabled(&self.favourites),
+            ratings: enabled(&self.ratings),
+        }
+    }
+}
 async fn start(
     State(w): State<Arc<Web>>,
     headers: HeaderMap,
@@ -727,12 +741,7 @@ async fn start(
         )
         .await;
     };
-    let features = Features {
-        history: f.history.is_some(),
-        progress: f.progress.is_some(),
-        favourites: f.favourites.is_some(),
-        ratings: f.ratings.is_some(),
-    };
+    let features = f.features();
     if features.events().is_empty() {
         return dashboard(
             &w,
@@ -929,7 +938,32 @@ async fn select_provider(
     Form(f): Form<Selection>,
 ) -> Result<Response> {
     let user = w.user(&headers).await?;
-    let service: provider::Service = f.service.parse().map_err(|_| BAD)?;
+    activate(&w, user, &f.service, None).await
+}
+async fn save_sync(
+    State(w): State<Arc<Web>>,
+    headers: HeaderMap,
+    Form(f): Form<Settings>,
+) -> Result<Response> {
+    let user = w.user(&headers).await?;
+    let features = f.features();
+    if features.events().is_empty() {
+        return dashboard(
+            &w,
+            user,
+            "Selecciona al menos una opción de sincronización.",
+        )
+        .await;
+    }
+    activate(&w, user, &f.service, Some(features)).await
+}
+async fn activate(
+    w: &Web,
+    user: auth::User,
+    key: &str,
+    changes: Option<Features>,
+) -> Result<Response> {
+    let service: provider::Service = key.parse().map_err(|_| BAD)?;
     let access = user.access.clone();
     let name = service.key();
     {
@@ -954,7 +988,18 @@ async fn select_provider(
             .optional()
             .map_err(|_| INTERNAL)?
             .ok_or(BAD)?;
-        let cfg: Config = serde_json::from_str(&json).map_err(|_| INTERNAL)?;
+        let mut cfg: Config = serde_json::from_str(&json).map_err(|_| INTERNAL)?;
+        if let Some(features) = changes {
+            cfg.features = features;
+            let updated = tx.execute(
+                "UPDATE connections SET config=? WHERE access=? AND service=? AND EXISTS
+                 (SELECT 1 FROM active_trackers a WHERE a.access=connections.access AND a.service=connections.service)",
+                params![serde_json::to_string(&cfg).map_err(|_| INTERNAL)?, access, name],
+            ).map_err(|_| INTERNAL)?;
+            if updated == 0 {
+                return Err(StatusCode::CONFLICT);
+            }
+        }
         let tokens: Tokens = serde_json::from_str(&raw_tokens).map_err(|_| INTERNAL)?;
         let binding = cfg.token.clone();
         let info = ClientInfo::new(
@@ -983,5 +1028,14 @@ async fn select_provider(
             }),
         );
     }
-    dashboard(&w, user, &format!("Servicio activo cambiado a {}.", name)).await
+    if changes.is_some() {
+        dashboard(w, user, "Sincronización guardada. Actualiza el manifest en AIOStreams para aplicar los cambios.").await
+    } else {
+        dashboard(
+            w,
+            user,
+            "Tracker activo actualizado. Actualiza el manifest en AIOStreams.",
+        )
+        .await
+    }
 }

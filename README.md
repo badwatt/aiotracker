@@ -87,7 +87,14 @@ La primera vez se crea la cuenta de administrador con `ADMIN_EMAIL` y `ADMIN_PAS
 
 ### Conectar proveedores desde la UI
 
-Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al compilar; nunca se introducen en la web. Los proveedores con `CLIENT_ID` aparecen como botones **Conectar Trakt**, **Conectar WeTrakr**, **Conectar Simkl** o **Conectar MDBList**. El usuario inicia sesión, elige las opciones de sincronización y pulsa el botón: se abre la web del proveedor para autorizar y, al volver al callback, la conexión queda guardada y se muestra su URL privada de AIOStreams. **Puedes conectar varios proveedores a la vez**: cada uno se guarda por separado y aparece en **Trackers conectados**; el botón **Usar** elige cuál está activo para ese manifest. Reconectar un proveedor actualiza solo esa conexión y conserva las demás. No hay formulario de API keys en la interfaz. La conexión usa PKCE S256 y un `state` de un solo uso ligado a la sesión del navegador; el callback exige una sesión iniciada. Para revocar el acceso, elimina el usuario en **Administrar usuarios**: se borran su sesión, sus tokens OAuth y su manifest. En este modo no se cargan los perfiles headless del entorno. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente al abrir el registro o antes de exponer los endpoints de login. Las credenciales de proveedor, los tokens OAuth y los tokens de sesión/enlace se guardan en SQLite sin cifrado de aplicación (los tokens de sesión y enlace se guardan como hash): restringe el volumen y sus copias de seguridad. Si cambias de proveedor o funciones, actualiza el manifest en AIOStreams.
+Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al compilar; nunca se introducen en la web.
+
+1. En **Inicio → Sincronización**, elige qué datos sincronizar.
+2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, pulsa **Copiar URL** y pega el enlace privado en AIOStreams.
+3. Puedes conectar varios proveedores. **Usar** cambia el tracker activo. **⋯ → Reconectar** renueva la autorización de un proveedor sin afectar a los demás.
+4. Para cambiar qué sincroniza el tracker activo, ajusta los interruptores y pulsa **Guardar**. No hace falta volver a autorizarlo.
+
+La conexión usa PKCE S256 y un `state` de un solo uso ligado a la sesión del navegador; el callback exige una sesión iniciada. Para revocar el acceso, elimina el usuario en **Administrar usuarios**: se borran su sesión, sus tokens OAuth y su manifest. En este modo no se cargan los perfiles headless del entorno. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente al abrir el registro o antes de exponer los endpoints de login. Las credenciales de proveedor, los tokens OAuth y los tokens de sesión/enlace se guardan en SQLite sin cifrado de aplicación (los tokens de sesión y enlace se guardan como hash): restringe el volumen y sus copias de seguridad. Si cambias de proveedor o funciones, actualiza el manifest en AIOStreams.
 
 `PUBLIC_URL` debe coincidir con la dirección pública que usas en el navegador para que el callback OAuth vuelva al dominio correcto. El login y los botones aceptan también el mismo host de la petición y `X-Forwarded-Host`/`X-Forwarded-Proto` del proxy, por lo que un `403` previo por acceder por IP/localhost con otro `PUBLIC_URL` ya no bloquea el formulario; aun así, registra en cada proveedor el callback que indica la tabla con tu dominio real.
 
@@ -99,7 +106,7 @@ Cada usuario puede activar avisos en **Notificaciones** dentro de su panel. Cana
 - **ntfy:** servidor o URL de ntfy y topic (por ejemplo `https://ntfy.sh` + `mi-tema`; también acepta una URL completa con el topic y el campo topic vacío) y token opcional en `Authorization: Bearer`.
 - **Webhook JSON:** `POST` con `{"service":"AIOTracker","subject":"...","detail":"..."}` a la URL indicada.
 
-El botón **Enviar notificación de prueba** guarda la configuración y envía una prueba a todos los canales activos (email, ntfy y webhook), mostrando si alguno falló.
+El botón **Guardar y enviar prueba** guarda la configuración y envía una prueba a todos los canales activos (email, ntfy y webhook), mostrando si alguno falló.
 
 Se envía un aviso cuando falla la lectura del historial (`pull`) o el envío de un evento (`push`) al tracker activo, incluidos errores HTTP, de OAuth y timeouts. El aviso incluye tracker, operación y estado; nunca tokens ni cuerpos de petición. Hay un límite de un aviso cada 5 minutos por cuenta para evitar ráfagas.
 
