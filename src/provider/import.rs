@@ -6,15 +6,31 @@ mod wetrakr;
 pub(crate) use simkl::SimklCache;
 pub(crate) use wetrakr::WetrakrCache;
 
-#[derive(Clone)]
 pub(crate) struct ActivityCache {
     activities: Value,
     snapshot: Snapshot,
+    pub(super) progress_dirty: bool,
 }
-impl ActivityCache {
-    pub(crate) fn invalidate(&mut self) {
-        self.activities = Value::Null;
+
+// Only skip library requests when the entire remaining activity document
+// matches. Unknown fields and changes to `all` alone force a full refresh.
+fn only_playback_changed(old: &Value, new: &Value) -> bool {
+    fn without_playback(mut value: Value) -> Value {
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("all");
+            fields.remove("paused_at");
+            for key in ["movies", "episodes"] {
+                if let Some(section) = fields.get_mut(key).and_then(Value::as_object_mut) {
+                    section.remove("paused_at");
+                }
+            }
+        }
+        value
     }
+    ["/paused_at", "/movies/paused_at", "/episodes/paused_at"]
+        .iter()
+        .any(|path| old.pointer(path) != new.pointer(path))
+        && without_playback(old.clone()) == without_playback(new.clone())
 }
 
 fn timestamp(v: &Value) -> Option<i64> {
@@ -330,12 +346,6 @@ impl Remote {
         }
     }
     async fn load_with_activities(&self) -> Result<Snapshot> {
-        let svc = self.cfg.service;
-        let old = if svc == Trakt {
-            self.trakt_cache.lock().await.clone()
-        } else {
-            self.mdblist_cache.lock().await.clone()
-        };
         let response = match self
             .execute(self.request("/sync/last_activities", None))
             .await
@@ -343,9 +353,10 @@ impl Remote {
             Ok(response) => response,
             Err(error) => {
                 if error == StatusCode::TOO_MANY_REQUESTS
-                    && let Some(cache) = old
+                    && let Some(cache) = self.activity_cache.lock().await.as_ref()
+                    && !cache.progress_dirty
                 {
-                    return Ok(cache.snapshot);
+                    return Ok(cache.snapshot.clone());
                 }
                 return Err(error);
             }
@@ -354,21 +365,42 @@ impl Remote {
         if !activities.is_object() {
             return Err(UP);
         }
-        if let Some(cache) = &old
-            && cache.activities == activities
-        {
-            return Ok(cache.snapshot.clone());
+        let mut cache = self.activity_cache.lock().await;
+        if let Some(current) = cache.as_mut() {
+            let unchanged = current.activities == activities;
+            if unchanged && !current.progress_dirty {
+                return Ok(current.snapshot.clone());
+            }
+            if unchanged || only_playback_changed(&current.activities, &activities) {
+                if self.features().progress {
+                    let mut playback = Snapshot::default();
+                    let path = if self.cfg.service == Trakt {
+                        "/sync/playback?extended=full"
+                    } else {
+                        "/sync/playback"
+                    };
+                    self.pages(&mut playback, Playback, "", path).await?;
+                    // Playback precedes history so equal timestamps prefer resume points.
+                    playback.items.extend(
+                        current
+                            .snapshot
+                            .items
+                            .drain(..)
+                            .filter(|item| item["played"] == true),
+                    );
+                    current.snapshot.items = playback.items;
+                }
+                current.activities = activities;
+                current.progress_dirty = false;
+                return Ok(current.snapshot.clone());
+            }
         }
         let snapshot = self.load_full().await?;
-        let cache = ActivityCache {
+        *cache = Some(ActivityCache {
             activities,
+            progress_dirty: false,
             snapshot: snapshot.clone(),
-        };
-        if svc == Trakt {
-            *self.trakt_cache.lock().await = Some(cache);
-        } else {
-            *self.mdblist_cache.lock().await = Some(cache);
-        }
+        });
         Ok(snapshot)
     }
     async fn load_full(&self) -> Result<Snapshot> {

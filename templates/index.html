@@ -113,7 +113,7 @@ summary::-webkit-details-marker{display:none}
 code{display:block;position:relative;background:#111b15;padding:16px;margin-top:12px;border-radius:10px;user-select:all;color:var(--l)}
 .icon.trakt,.icon.wetrakr,.icon.simkl,.icon.mdblist{color:inherit;background:#1a261f}
 .icon.simkl{background:#e7efe8}
-.status-block{padding-bottom:0}
+.activity-page .status-grid{margin-bottom:24px}
 .status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin-top:0}
 .status-grid>div{background:#19251d;border:1px solid #2d3d32;border-radius:12px;padding:13px 15px;min-width:0}
 .status-grid small{margin:0 0 5px;font-size:12px}
@@ -159,7 +159,7 @@ code{display:block;position:relative;background:#111b15;padding:16px;margin-top:
 .diag>div{display:flex;justify-content:space-between;gap:16px;border-bottom:1px solid #28352d;padding-bottom:8px;font-size:13px}
 .diag dt{color:#a6b5ac}
 .diag dd{margin:0;text-align:right;font-weight:600}
-@media(max-width:760px){.status-grid{grid-template-columns:1fr 1fr}.activity-item{grid-template-columns:36px minmax(0,1fr);padding:12px}.activity-when{grid-column:2;text-align:left;white-space:normal;margin-top:-6px}.status-block{padding-bottom:0}}
+@media(max-width:760px){.status-grid{grid-template-columns:1fr 1fr}.activity-item{grid-template-columns:36px minmax(0,1fr);padding:12px}.activity-when{grid-column:2;text-align:left;white-space:normal;margin-top:-6px}}
 .row{padding:8px 0}
 .title,.actions,.end{flex-wrap:wrap}
 .end{justify-content:flex-end}
@@ -250,18 +250,10 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
   .row{gap:8px}
   nav a,nav a[aria-current]{padding-inline:6px}
 }
-.home-activity{padding-top:0;padding-bottom:8px}
-.activity-summary{display:flex;align-items:center;gap:14px;border:1px solid #2d3d32;background:#17231c;border-radius:14px;padding:16px 18px}
-.activity-summary .activity-icon{flex:none}
-.activity-summary>div{min-width:0;flex:1}
-.activity-summary strong{display:block;font-size:14px}
-.activity-summary small{display:block;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.activity-summary .button{padding:10px 16px;font-size:13px;white-space:nowrap;background:transparent;border:1px solid #526456;color:var(--l)}
 .activity-page{max-width:920px}
 .activity-page>p{margin-bottom:20px}
 .tracker-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;margin:6px 0 22px}
 .tracker-title h1{margin:0}
-.sync-button{min-height:56px;padding:0 30px 0 24px;gap:12px;background:var(--l);color:#11200e;letter-spacing:-.5px;font:800 19px system-ui;box-shadow:0 4px 14px #0a160d42,inset 0 1px #ffffff70}
 .sync-button:disabled{opacity:1;cursor:progress}
 #copy:hover{background:#ffffff1a;color:var(--l)}
 .hero .tracker-title+p{margin:0 0 8px;max-width:none;font-weight:600;font-size:14px}
@@ -274,7 +266,6 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 }
 @media(max-width:700px){
   .tracker-title{flex-direction:column;align-items:flex-start}
-  .sync-button{min-height:50px}
 }
 .account-page{max-width:950px;margin-inline:auto}
 .account-head{display:flex;align-items:center;gap:clamp(14px,3vw,26px);padding-block:8px 26px}
@@ -336,8 +327,6 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 @media(max-width:760px){
 
   .type-grid{grid-template-columns:1fr}
-  .activity-summary{flex-wrap:wrap}
-  .activity-summary .button{margin-left:50px}
   nav a,nav a[aria-current]{font-size:11px;padding:7px 5px}
 }
 </style>
@@ -416,7 +405,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <em>TRACKER ACTIVO</em>
 <div class="tracker-title">
 <h1{% if connected.len() <= 5 %} class="short"{% endif %}>{{ connected }}</h1>
-<form method="post" action="/sync-now"><button class="sync-button" type="submit"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M20 11A8 8 0 0 0 5.6 6.6L3 9M3 4V9H8M4 13A8 8 0 0 0 18.4 17.4L21 15M21 20V15H16"/></svg><span>Sync</span></button></form>
+<form method="post" action="/sync-now"><button class="sync-button" type="submit"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M20 11A8 8 0 0 0 5.6 6.6L3 9M3 4V9H8M4 13A8 8 0 0 0 18.4 17.4L21 15M21 20V15H16"/></svg><span>Sync</span></button></form>
 </div>
 <p>Tu enlace privado para AIOStreams</p>
 <div class="manifest">
@@ -430,7 +419,6 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p>Elige un servicio para obtener tu URL de AIOStreams.</p>
 {% endif %}
 </div>
-<div class="content status-block"><div class="status-grid">{% for (label,value) in sync_status %}<div><small>{{ label }}</small><strong>{{ value }}</strong></div>{% endfor %}</div></div>
 <div class="content grid">
 <section class="services">
 <h2>Mis trackers</h2>
@@ -496,17 +484,11 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p class="note" id="sync-note" data-active="{{ connected }}" role="status">{% if !active_key.is_empty() %}Los cambios se aplican solo a {{ connected }}.{% else %}Estas opciones se aplicarán al conectar tu tracker.{% endif %}</p>
 </form>
 </div>
-<div class="content home-activity">
-<div class="activity-summary">
-<span class="activity-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg></span>
-<div><strong>Actividad reciente</strong><small>{% if activity.is_empty() %}Sin actividad todavía{% else %}{{ activity.len() }} eventos · {{ last_activity }}{% endif %}</small></div>
-<a class="button" href="#actividad">Ver actividad</a>
-</div>
-</div>
 </section>
 <section class="panel activity-page" id="actividad" tabindex="-1">
 <h1>Actividad</h1>
-<p>Últimas lecturas, envíos y avisos de tus trackers. Se conservan los últimos 30 eventos.</p>
+<p>Últimos 30 eventos de tus trackers.</p>
+<div class="status-grid">{% for (label,value) in sync_status %}<div><small>{{ label }}</small><strong>{{ value }}</strong></div>{% endfor %}</div>
 {% if activity.is_empty() %}<div class="activity-empty"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg><div><strong>Todavía no hay actividad</strong><span>Cuando AIOStreams lea tu historial o envíe un evento aparecerá aquí.</span></div></div>{% else %}
 <ol class="activity-feed">{% for (kind, label, detail, when, failed) in activity %}<li class="activity-item activity-{{ kind }}{% if failed %} is-error{% endif %}">
 <span class="activity-icon" aria-hidden="true">{% if kind == "pull" %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3V15M7 10L12 15L17 10M5 21H19"/></svg>{% else if kind == "push" %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M12 21V9M7 14L12 9L17 14M5 3H19"/></svg>{% else %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M10 14A4 4 0 1 0 4 8A4 4 0 0 0 10 14M10 14L21 3M16 8L19 11"/></svg>{% endif %}</span>

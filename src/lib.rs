@@ -65,6 +65,26 @@ pub struct Event {
     #[serde(default)]
     pub played: bool,
 }
+impl Event {
+    // Match the provider's target: favourites are show-wide; ratings and plays
+    // can address a season or episode. Never store raw media identifiers.
+    fn ordering_key(&self, kind: &str) -> (String, &'static str) {
+        let field = match self.event.as_str() {
+            "watchlisted" | "unwatchlisted" => "favourite",
+            "rated" | "unrated" => "rating",
+            "pause" => "progress",
+            "stop" if !self.played => "progress",
+            _ => "history",
+        };
+        let target = if kind == "series" && field != "favourite" {
+            (self.season, self.episode)
+        } else {
+            (None, None)
+        };
+        let key = json!([kind, self.meta_id, target.0, target.1]);
+        (digest(&key.to_string()), field)
+    }
+}
 mod oauth;
 pub mod provider;
 pub mod web;
@@ -183,6 +203,7 @@ impl<T: Tracker> App<T> {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS delivered(account TEXT, event TEXT, created INTEGER DEFAULT(unixepoch()), PRIMARY KEY(account,event));
             CREATE INDEX IF NOT EXISTS expiry ON delivered(created);
+            CREATE TABLE IF NOT EXISTS event_clock(account TEXT, tracker TEXT, target TEXT, field TEXT, at INTEGER NOT NULL, PRIMARY KEY(account,tracker,target,field)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,access TEXT UNIQUE NOT NULL,manifest TEXT UNIQUE NOT NULL,config TEXT);
             CREATE TABLE IF NOT EXISTS connections(access TEXT NOT NULL, service TEXT NOT NULL, config TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, PRIMARY KEY(access,service));
             CREATE TABLE IF NOT EXISTS active_trackers(access TEXT PRIMARY KEY, service TEXT NOT NULL);
@@ -625,9 +646,14 @@ async fn push<T: Tracker>(
     if !Arc::ptr_eq(&account, &app.account(&token).await?) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let (target, field) = e.ordering_key(&kind);
+    // The manifest lock serializes this check with the receipt below. A later
+    // completion supersedes an old pause, but a rewatch need not erase history.
     let seen: bool = app.db.lock().await.query_row(
-        "SELECT EXISTS(SELECT 1 FROM delivered WHERE account=? AND event=? AND created>=unixepoch()-604800)",
-        params![key, e.id], |r| r.get(0),
+        "SELECT EXISTS(SELECT 1 FROM delivered WHERE account=?1 AND event=?2 AND created>=unixepoch()-604800)
+         OR EXISTS(SELECT 1 FROM event_clock WHERE account=?1 AND tracker=?3 AND target=?4
+             AND (field=?5 OR (?5='progress' AND field='history')) AND at>?6)",
+        params![key, e.id, tracker.name(), target, field, e.at], |r| r.get(0),
     ).map_err(|_| INTERNAL)?;
     if seen {
         return Ok(StatusCode::NO_CONTENT);
@@ -666,21 +692,32 @@ async fn push<T: Tracker>(
             }
             return Err(status);
         }
-        let db = app.db.lock().await;
-        db.execute(
-            "INSERT INTO delivered(account,event) VALUES(?,?)
-             ON CONFLICT(account,event) DO UPDATE SET created=unixepoch()",
-            params![key, e.id],
-        )
-        .map_err(|_| INTERNAL)?;
-        // Maintenance failure must not turn a committed delivery into a retry.
-        if db
-            .execute("DELETE FROM delivered WHERE created<unixepoch()-604800", [])
-            .is_err()
         {
-            eprintln!("delivery receipt cleanup failed");
+            let mut db = app.db.lock().await;
+            let tx = db.transaction().map_err(|_| INTERNAL)?;
+            tx.execute(
+                "INSERT INTO delivered(account,event) VALUES(?,?)
+                 ON CONFLICT(account,event) DO UPDATE SET created=unixepoch()",
+                params![key, e.id],
+            )
+            .map_err(|_| INTERNAL)?;
+            // A bad client clock must never block future edits indefinitely.
+            tx.execute(
+                "INSERT INTO event_clock(account,tracker,target,field,at)
+                 SELECT ?1,?2,?3,?4,?5 WHERE ?5 BETWEEN 1 AND unixepoch()+300
+                 ON CONFLICT(account,tracker,target,field) DO UPDATE SET at=excluded.at",
+                params![key, tracker.name(), target, field, e.at],
+            )
+            .map_err(|_| INTERNAL)?;
+            tx.commit().map_err(|_| INTERNAL)?;
+            // Maintenance failure must not turn a committed delivery into a retry.
+            if db
+                .execute("DELETE FROM delivered WHERE created<unixepoch()-604800", [])
+                .is_err()
+            {
+                eprintln!("delivery receipt cleanup failed");
+            }
         }
-        drop(db);
         app.record_sync_success(
             &token_key,
             "push",

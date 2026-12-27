@@ -189,7 +189,10 @@ async fn provider_snapshot_cache_reuses_data_and_invalidates_after_write() {
         }
     }));
     let remote = stub(Mdblist, WATCHLIST, router).await;
-    let first = remote.read().await.unwrap();
+    let (first, second, third) = tokio::join!(remote.read(), remote.read(), remote.read());
+    let first = first.unwrap();
+    assert_eq!(second.unwrap().watchlist, first.watchlist);
+    assert_eq!(third.unwrap().watchlist, first.watchlist);
     assert_eq!(first.watchlist.unwrap()[0]["metaId"], "tt1");
     assert_eq!(list_reads.load(Ordering::SeqCst), 1);
     assert_eq!(activity_reads.load(Ordering::SeqCst), 1);
@@ -212,6 +215,105 @@ async fn provider_snapshot_cache_reuses_data_and_invalidates_after_write() {
         "write should invalidate the snapshot"
     );
     assert_eq!(activity_reads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn playback_only_refresh_preserves_history_and_rechecks_unknown_changes() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let lists = Arc::new(AtomicUsize::new(0));
+    let (version, calls) = (phase.clone(), lists.clone());
+    let router = Router::new().fallback(get(move |uri: Uri| {
+        let n = version.load(Ordering::SeqCst);
+        let calls = calls.clone();
+        async move {
+            Json(match uri.path() {
+                "/sync/last_activities" => json!({"all": n, "movies":{"paused_at":n,"other":n/2}}),
+                "/sync/playback" => {
+                    json!([{"movie":{"ids":{"imdb":"tt1"}},"progress":30+n,"paused_at":140+n}])
+                }
+                "/sync/watched/movies" => {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    json!([{"movie":{"ids":{"imdb":"tt2"}},"watched_at":100}])
+                }
+                "/sync/watched/shows" => json!([]),
+                _ => panic!("unexpected path"),
+            })
+        }
+    }));
+    let remote = stub(
+        Trakt,
+        Features {
+            history: true,
+            progress: true,
+            favourites: false,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    for n in 0..3 {
+        phase.store(n, Ordering::SeqCst);
+        let snapshot = remote.read().await.unwrap();
+        assert_eq!(snapshot.items.len(), 2);
+        assert_eq!(snapshot.items[0]["at"], 140 + n);
+        assert_eq!(snapshot.items[1]["videoId"], "tt2");
+        assert_eq!(lists.load(Ordering::SeqCst), 1 + n / 2);
+    }
+}
+
+#[tokio::test]
+async fn pause_during_pull_cannot_republish_old_progress() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (begin, finish) = (started.clone(), release.clone());
+    let router = Router::new().fallback(any(move |uri: Uri| {
+        let (count, begin, finish) = (count.clone(), begin.clone(), finish.clone());
+        async move {
+            match uri.path() {
+                "/sync/last_activities" => Json(json!({"all":"same-second"})),
+                "/scrobble/pause" => Json(json!({})),
+                "/sync/playback" => {
+                    if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        begin.notify_one();
+                        finish.notified().await;
+                    }
+                    Json(json!([]))
+                }
+                _ => panic!("unexpected path"),
+            }
+        }
+    }));
+    let remote = Arc::new(
+        stub(
+            Trakt,
+            Features {
+                progress: true,
+                favourites: false,
+                ..WATCHLIST
+            },
+            router,
+        )
+        .await,
+    );
+    let reader = remote.clone();
+    let first = tokio::spawn(async move { reader.read().await });
+    started.notified().await;
+    let event = serde_json::from_value(
+        json!({"id":"a","event":"pause","at":123,"metaId":"tt1","positionMs":5,"durationMs":10}),
+    )
+    .unwrap();
+    remote.send("movie", &event).await.unwrap();
+    release.notify_one();
+    first.await.unwrap().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "return only post-write data"
+    );
+    remote.read().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

@@ -57,7 +57,6 @@ struct Page {
     passkeys: Vec<(i64, String, String, String)>,
     sessions: Vec<(String, String, String, bool)>,
     activity: Vec<(String, String, String, String, bool)>,
-    last_activity: String,
     sync_status: Vec<(String, String)>,
     totp_enabled: bool,
     totp_pending: bool,
@@ -595,9 +594,6 @@ async fn dashboard_page(
         Ok((kind, label.to_string(), detail, when, failed))
     }) {
         page.activity = rows.filter_map(|row| row.ok()).collect();
-    }
-    if let Some(first) = page.activity.first() {
-        page.last_activity = format!("{} · {} · {} UTC", first.1, first.2, first.3);
     }
     if let Ok(mut stmt) = db.prepare(
         "SELECT s.id,COALESCE(sm.user_agent,''),CASE WHEN sm.last_seen IS NOT NULL THEN datetime(sm.last_seen,'unixepoch') ELSE '' END

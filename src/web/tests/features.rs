@@ -429,8 +429,11 @@ async fn dashboard_shows_sync_status_activity_capabilities_and_admin_diagnostics
         .text()
         .await
         .unwrap();
-    assert!(html.contains("Última petición de AIOStreams"));
-    assert!(html.contains("Actividad reciente"));
+    let (home, activity) = html.split_once("id=\"actividad\"").unwrap();
+    assert!(!home.contains("Última petición de AIOStreams"));
+    assert!(!home.contains("Actividad reciente"));
+    let (status, _) = activity.split_once("<ol class=\"activity-feed\">").unwrap();
+    assert!(status.contains("Última petición de AIOStreams"));
     assert!(html.contains("Conexión"));
     assert!(html.contains("Incidencia"));
     assert!(html.contains("Capacidades y límites"));

@@ -10,6 +10,10 @@ pub(crate) struct WetrakrCache {
     ratings: Option<Vec<Value>>,
 }
 impl WetrakrCache {
+    pub(crate) fn invalidate_playback(&mut self) {
+        self.playback = None;
+    }
+
     fn build(&self, f: Features) -> Option<Snapshot> {
         let mut items = Vec::new();
         let watched = if f.history {
@@ -38,10 +42,6 @@ impl WetrakrCache {
             ratings,
             items,
         })
-    }
-
-    pub(crate) fn mark_stale(&mut self) {
-        self.signatures = [None, None, None, None];
     }
 }
 
@@ -154,6 +154,9 @@ impl Remote {
             return Ok(snapshot);
         }
         let fallback = |error: StatusCode| {
+            if error != StatusCode::TOO_MANY_REQUESTS {
+                return Err(error);
+            }
             old.as_ref()
                 .and_then(|cache| cache.build(features))
                 .map(Ok)
@@ -169,43 +172,36 @@ impl Remote {
             },
             Err(error) => return fallback(error),
         };
-        let mut next = old.clone().unwrap_or_default();
-        let result = async {
-            if features.progress
-                && (next.playback.is_none()
-                    || next.signatures[0].as_ref() != Some(&signature(&activities, 0)))
-            {
-                next.playback = Some(self.wetrakr_playback().await?);
-                next.signatures[0] = Some(signature(&activities, 0));
-            }
-            if features.history
-                && (next.history_watched.is_none()
-                    || next.signatures[1].as_ref() != Some(&signature(&activities, 1)))
-            {
-                let (watched, items) = self.wetrakr_history().await?;
-                next.history_watched = Some(watched);
-                next.history_items = Some(items);
-                next.signatures[1] = Some(signature(&activities, 1));
-            }
-            if features.favourites
-                && (next.watchlist.is_none()
-                    || next.signatures[2].as_ref() != Some(&signature(&activities, 2)))
-            {
-                next.watchlist = Some(self.wetrakr_watchlist().await?);
-                next.signatures[2] = Some(signature(&activities, 2));
-            }
-            if features.ratings
-                && (next.ratings.is_none()
-                    || next.signatures[3].as_ref() != Some(&signature(&activities, 3)))
-            {
-                next.ratings = Some(self.wetrakr_ratings().await?);
-                next.signatures[3] = Some(signature(&activities, 3));
-            }
-            Ok::<(), StatusCode>(())
+        let mut next = old.unwrap_or_default();
+        if features.progress
+            && (next.playback.is_none()
+                || next.signatures[0].as_ref() != Some(&signature(&activities, 0)))
+        {
+            next.playback = Some(self.wetrakr_playback().await?);
+            next.signatures[0] = Some(signature(&activities, 0));
         }
-        .await;
-        if let Err(error) = result {
-            return fallback(error);
+        if features.history
+            && (next.history_watched.is_none()
+                || next.signatures[1].as_ref() != Some(&signature(&activities, 1)))
+        {
+            let (watched, items) = self.wetrakr_history().await?;
+            next.history_watched = Some(watched);
+            next.history_items = Some(items);
+            next.signatures[1] = Some(signature(&activities, 1));
+        }
+        if features.favourites
+            && (next.watchlist.is_none()
+                || next.signatures[2].as_ref() != Some(&signature(&activities, 2)))
+        {
+            next.watchlist = Some(self.wetrakr_watchlist().await?);
+            next.signatures[2] = Some(signature(&activities, 2));
+        }
+        if features.ratings
+            && (next.ratings.is_none()
+                || next.signatures[3].as_ref() != Some(&signature(&activities, 3)))
+        {
+            next.ratings = Some(self.wetrakr_ratings().await?);
+            next.signatures[3] = Some(signature(&activities, 3));
         }
         let snapshot = next.build(features).ok_or(UP)?;
         *self.wetrakr_cache.lock().await = Some(next);

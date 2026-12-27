@@ -271,14 +271,10 @@ async fn providers_round_trip_and_fail_closed() {
         }
         fail.store(true, Ordering::SeqCst);
         let failed = remote.read().await;
-        if service == Simkl {
-            assert!(matches!(failed, Err(StatusCode::TOO_MANY_REQUESTS)));
-        } else {
-            assert!(
-                failed.is_ok(),
-                "cached providers should serve their snapshot on 429"
-            );
-        }
+        assert!(
+            matches!(failed, Err(StatusCode::TOO_MANY_REQUESTS)),
+            "never replay a pre-write snapshot on 429"
+        );
         server.abort();
     }
 }

@@ -295,6 +295,8 @@ pub(super) async fn remove(w: &Web, actor: &auth::User, email: &str) -> Result<(
             .map_err(|_| INTERNAL)?;
         tx.execute("DELETE FROM delivered WHERE account=?", [&key])
             .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM event_clock WHERE account=?", [&key])
+            .map_err(|_| INTERNAL)?;
         tx.execute("DELETE FROM sync_status WHERE account=?", [&key])
             .map_err(|_| INTERNAL)?;
         tx.execute("DELETE FROM activity WHERE account=?", [&key])

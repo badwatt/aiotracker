@@ -50,6 +50,72 @@ async fn deliver(app: Arc<App<Stub>>, id: &str, event: &str) -> Result<StatusCod
 }
 
 #[tokio::test]
+async fn stale_events_cannot_undo_newer_edits_across_retries() {
+    let (app, probe) = setup().await;
+    for (id, event, at, episode, calls) in [
+        ("a", "unwatchlisted", 200, 1, 1),
+        ("b", "watchlisted", 100, 2, 1), // same show
+        ("c", "rated", 100, 1, 2),
+        ("d", "unrated", 99, 1, 2),
+        ("e", "unrated", 99, 2, 3),
+        ("f", "played", 90, 1, 4),
+        ("g", "unplayed", 89, 1, 4),
+        ("h", "pause", 88, 1, 4),
+        ("i", "pause", 91, 1, 5),
+        ("j", "unplayed", 90, 1, 6), // equal timestamps retain arrival order
+        ("k", "watchlisted", 201, 1, 7),
+    ] {
+        let event = serde_json::from_value(json!({"id":id,"event":event,"at":at,"metaId":"tt1",
+            "season":1,"episode":episode,"rating":8,"positionMs":5,"durationMs":10}))
+        .unwrap();
+        let result = push(
+            State(app.clone()),
+            Path(("key".into(), "series".into(), "tt1.json".into())),
+            Json(event),
+        )
+        .await;
+        assert_eq!(result, Ok(StatusCode::NO_CONTENT));
+        assert_eq!(probe.calls.load(Ordering::SeqCst), calls, "event {id}");
+    }
+}
+
+#[tokio::test]
+async fn clocks_survive_reopening_the_database_without_trusting_future_timestamps() {
+    let (app, probe) = setup().await;
+    deliver(app.clone(), "new", "unplayed").await.unwrap();
+    let db = Arc::try_unwrap(app).ok().unwrap().db.into_inner();
+    let app = App::new(db).unwrap();
+    app.install("key", Stub(probe.clone())).await;
+    for (id, at, expected) in [("late", 122, 1), ("future", i64::MAX, 2), ("valid", 124, 3)] {
+        let event =
+            serde_json::from_value(json!({"id":id,"event":"played","at":at,"metaId":"tt1"}))
+                .unwrap();
+        push(
+            State(app.clone()),
+            Path(("key".into(), "movie".into(), "tt1.json".into())),
+            Json(event),
+        )
+        .await
+        .unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), expected);
+    }
+}
+
+#[tokio::test]
+async fn clock_and_receipt_commit_together() {
+    let (app, probe) = setup().await;
+    app.db.lock().await.execute_batch("CREATE TRIGGER fail_clock BEFORE INSERT ON event_clock BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+    assert_eq!(deliver(app.clone(), "a", "played").await, Err(INTERNAL));
+    app.db
+        .lock()
+        .await
+        .execute_batch("DROP TRIGGER fail_clock")
+        .unwrap();
+    deliver(app, "a", "played").await.unwrap();
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn expired_event_can_be_redelivered_without_unrelated_traffic() {
     let (app, probe) = setup().await;
     deliver(app.clone(), "first", "played").await.unwrap();

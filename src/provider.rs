@@ -43,15 +43,23 @@ pub struct Config {
     pub token: String,
     pub features: Features,
 }
+#[derive(Default)]
+struct Reads {
+    pending: std::sync::Weak<tokio::sync::OnceCell<Result<Snapshot>>>,
+    dirty: bool,
+    progress_dirty: bool,
+}
+
 pub struct Remote {
+    reads: Mutex<Reads>,
+    load_lock: Mutex<()>,
     cfg: Config,
     http: Client,
     base: String,
     cache: Mutex<Option<import::SimklCache>>,
     wetrakr_cache: Mutex<Option<import::WetrakrCache>>,
     wetrakr_cooldown: Mutex<Option<std::time::Instant>>,
-    trakt_cache: Mutex<Option<import::ActivityCache>>,
-    mdblist_cache: Mutex<Option<import::ActivityCache>>,
+    activity_cache: Mutex<Option<import::ActivityCache>>,
     pub(crate) session: Option<oauth::Session>,
 }
 impl Remote {
@@ -82,8 +90,9 @@ impl Remote {
             cache: Mutex::new(None),
             wetrakr_cache: Mutex::new(None),
             wetrakr_cooldown: Mutex::new(None),
-            trakt_cache: Mutex::new(None),
-            mdblist_cache: Mutex::new(None),
+            reads: Mutex::default(),
+            load_lock: Mutex::new(()),
+            activity_cache: Mutex::new(None),
             session: None,
         })
     }
@@ -97,25 +106,13 @@ impl Remote {
             .await
             .is_some_and(|until| until > std::time::Instant::now())
     }
-    async fn invalidate_snapshot(&self) {
-        match self.cfg.service {
-            Trakt => {
-                if let Some(cache) = self.trakt_cache.lock().await.as_mut() {
-                    cache.invalidate();
-                }
-            }
-            Mdblist => {
-                if let Some(cache) = self.mdblist_cache.lock().await.as_mut() {
-                    cache.invalidate();
-                }
-            }
-            Wetrakr => {
-                if let Some(cache) = self.wetrakr_cache.lock().await.as_mut() {
-                    cache.mark_stale();
-                }
-            }
-            _ => {}
-        }
+    async fn invalidate_snapshot(&self, progress_only: bool) {
+        // Detach any pre-write flight immediately, without delaying the push
+        // behind an HTTP read. The next loader discards its stale cache.
+        let mut reads = self.reads.lock().await;
+        reads.pending = Default::default();
+        reads.dirty |= !progress_only;
+        reads.progress_dirty |= progress_only;
     }
     fn request(&self, path: &str, body: Option<&Value>) -> RequestBuilder {
         let url = format!("{}{path}", self.base);
@@ -303,7 +300,58 @@ impl Tracker for Remote {
         events
     }
     async fn read(&self) -> Result<Snapshot> {
-        self.load().await
+        loop {
+            let flight = {
+                let mut reads = self.reads.lock().await;
+                if let Some(pending) = reads.pending.upgrade() {
+                    pending
+                } else {
+                    let pending = Arc::new(tokio::sync::OnceCell::new());
+                    reads.pending = Arc::downgrade(&pending);
+                    pending
+                }
+            };
+            flight
+                .get_or_init(|| async {
+                    // Serialize cache publication across writes. OnceCell lets a waiter
+                    // take over if the first caller disconnects during the request.
+                    let _guard = self.load_lock.lock().await;
+                    let mut reads = self.reads.lock().await;
+                    if reads.dirty || reads.progress_dirty {
+                        if reads.dirty {
+                            *self.activity_cache.lock().await = None;
+                            *self.wetrakr_cache.lock().await = None;
+                        } else {
+                            if let Some(cache) = self.activity_cache.lock().await.as_mut() {
+                                cache.progress_dirty = true;
+                            }
+                            if let Some(cache) = self.wetrakr_cache.lock().await.as_mut() {
+                                cache.invalidate_playback();
+                            }
+                        }
+                        reads.dirty = false;
+                        reads.progress_dirty = false;
+                    }
+                    drop(reads);
+                    self.load().await
+                })
+                .await;
+            // A push overtook the read. Join the new flight rather than returning
+            // pre-write data to AIOStreams. The caller's deadline bounds retries.
+            if !self
+                .reads
+                .lock()
+                .await
+                .pending
+                .ptr_eq(&Arc::downgrade(&flight))
+            {
+                continue;
+            }
+            return match Arc::try_unwrap(flight) {
+                Ok(cell) => cell.into_inner().expect("completed read"),
+                Err(cell) => cell.get().expect("completed read").clone(),
+            };
+        }
     }
     async fn send(&self, kind: &str, e: &Event) -> Result<()> {
         let service = self.cfg.service;
@@ -333,16 +381,17 @@ impl Tracker for Remote {
             } else {
                 json!({"show":{"ids":ids},"episode":{"season":e.season,"number":e.episode},"progress":progress})
             };
-            return self
-                .write(
-                    if service == Mdblist {
-                        "/scrobble/pause?min_progress=100"
-                    } else {
-                        "/scrobble/pause"
-                    },
-                    body,
-                )
-                .await;
+            self.write(
+                if service == Mdblist {
+                    "/scrobble/pause?min_progress=100"
+                } else {
+                    "/scrobble/pause"
+                },
+                body,
+            )
+            .await?;
+            self.invalidate_snapshot(true).await;
+            return Ok(());
         }
         let mut leaf = json!({});
         let path = if rating {
@@ -420,7 +469,7 @@ impl Tracker for Remote {
         };
         self.write(&format!("{path}{suffix}"), body).await?;
         // The next pull must query the provider again so the write is reflected.
-        self.invalidate_snapshot().await;
+        self.invalidate_snapshot(false).await;
         // Keep Simkl's watermark after writes: /activities signals the resulting delta.
         Ok(())
     }
