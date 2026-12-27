@@ -898,11 +898,12 @@ async fn save(
     let mut accounts = w.app.accounts.write().await;
     let mut connection = w.app.db.lock().await;
     let db = connection.transaction().map_err(|_| INTERNAL)?;
-    let token: String = db
+    let (token, active): (String, Option<String>) = db
         .query_row(
-            "SELECT manifest FROM users JOIN sessions USING(access) WHERE access=? AND id=? AND expires>unixepoch()",
-            params![access,user.session],
-            |r| r.get(0),
+            "SELECT manifest, active_trackers.service FROM users JOIN sessions USING(access)
+             LEFT JOIN active_trackers USING(access) WHERE access=? AND id=? AND expires>unixepoch()",
+            params![access, user.session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|_| INTERNAL)?
@@ -936,13 +937,18 @@ async fn save(
         )
         .map_err(|_| INTERNAL)?;
     }
-    db.execute(
-        "INSERT INTO active_trackers(access,service) VALUES(?,?) ON CONFLICT(access) DO UPDATE SET service=excluded.service",
-        params![access, service.key()],
-    )
-    .map_err(|_| INTERNAL)?;
+    if active.is_none() {
+        db.execute(
+            "INSERT INTO active_trackers(access,service) VALUES(?,?)",
+            params![access, service.key()],
+        )
+        .map_err(|_| INTERNAL)?;
+    }
     db.commit().map_err(|_| INTERNAL)?;
-    replace_tracker(&mut accounts, digest(&token), tracker);
+    // Refresh credentials on reconnect, but only /select may switch providers.
+    if active.as_deref().is_none_or(|key| key == service.key()) {
+        replace_tracker(&mut accounts, digest(&token), tracker);
+    }
 
     Ok(())
 }

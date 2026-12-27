@@ -1317,7 +1317,19 @@ async fn connect_multiple_trackers_and_select_active() {
     let login_response = login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await;
     assert_eq!(login_response.status(), 303);
     let cookie = cookie_pair(&login_response);
-    for service in ["trakt", "wetrakr"] {
+    let manifest: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT manifest FROM users JOIN logins USING(access) WHERE email=?",
+            [ADMIN_EMAIL],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // Only the first link activates a tracker. Neither linking nor renewing
+    // another provider should change the selection before an explicit /select.
+    for service in ["wetrakr", "wetrakr", "trakt", "trakt"] {
         let start = http
             .post(format!("{site}/oauth/start"))
             .header("origin", base)
@@ -1341,36 +1353,25 @@ async fn connect_multiple_trackers_and_select_active() {
             .await
             .unwrap();
         assert_eq!(callback.status(), 303);
-    }
-    let manifest: String = app
-        .db
-        .lock()
-        .await
-        .query_row(
-            "SELECT manifest FROM users JOIN logins USING(access) WHERE email=?",
-            [ADMIN_EMAIL],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        app.account(&manifest).await.unwrap().tracker.name(),
-        "wetrakr"
-    );
-    {
+        let account = app.account(&manifest).await.unwrap();
+        assert_eq!(account.tracker.name(), "wetrakr");
         let db = app.db.lock().await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM connections", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            db.query_row("SELECT service FROM active_trackers", [], |r| r
-                .get::<_, String>(0))
-                .unwrap(),
-            "wetrakr"
-        );
+        let (active, binding): (String, String) = db.query_row(
+            "SELECT service, binding FROM active_trackers JOIN connections USING(access,service)",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(active, "wetrakr");
+        assert_eq!(account.tracker.session.as_ref().unwrap().binding, binding);
     }
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row("SELECT COUNT(*) FROM connections", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
     let select = http
         .post(format!("{site}/select"))
         .header("origin", base)

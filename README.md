@@ -91,7 +91,7 @@ Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al com
 
 1. En **Inicio → Sincronización**, elige qué datos sincronizar.
 2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, pulsa **Copiar URL** y pega el enlace privado en AIOStreams.
-3. Puedes conectar varios proveedores. **Usar** cambia el tracker activo. **⋯ → Reconectar** renueva la autorización de un proveedor sin afectar a los demás.
+3. El primer proveedor se activa automáticamente. Conectar o reconectar otros proveedores no cambia el tracker activo. Para cambiarlo, pulsa **Usar** junto al que prefieras.
 4. Para cambiar qué sincroniza el tracker activo, ajusta los interruptores y pulsa **Guardar**. No hace falta volver a autorizarlo.
 
 La conexión usa PKCE S256 y un `state` de un solo uso ligado a la sesión del navegador; el callback exige una sesión iniciada. Para revocar el acceso, elimina el usuario en **Administrar usuarios**: se borran su sesión, sus tokens OAuth y su manifest. En este modo no se cargan los perfiles headless del entorno. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente al abrir el registro o antes de exponer los endpoints de login. Las credenciales de proveedor, los tokens OAuth y los tokens de sesión/enlace se guardan en SQLite sin cifrado de aplicación (los tokens de sesión y enlace se guardan como hash): restringe el volumen y sus copias de seguridad. Si cambias de proveedor o funciones, actualiza el manifest en AIOStreams.
