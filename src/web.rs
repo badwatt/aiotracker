@@ -1,5 +1,6 @@
 mod account;
 mod auth;
+mod passkeys;
 mod totp;
 use super::*;
 use crate::mail;
@@ -52,6 +53,8 @@ struct Page {
     admin: bool,
     active_key: String,
     pending_email: String,
+    section: &'static str,
+    passkeys: Vec<(i64, String, String, String)>,
     sessions: Vec<(String, String, String, bool)>,
     activity: Vec<(String, String, String)>,
     sync_status: Vec<(String, String)>,
@@ -360,6 +363,14 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/sessions/revoke", post(account::revoke_sessions))
         .route("/totp", post(totp::manage))
         .route("/totp/qr", get(totp::qr))
+        .route("/passkeys/register/start", post(passkeys::register_start))
+        .route("/passkeys/register/finish", post(passkeys::register_finish))
+        .route("/passkeys/login/start", post(passkeys::login_start))
+        .route("/passkeys/login/finish", post(passkeys::login_finish))
+        .route("/passkeys/delete", post(passkeys::delete))
+        .route("/passkeys.js", get(passkeys_js))
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/favicon.ico", get(favicon_ico))
         .route("/icons/{name}", get(provider_icon))
         .route("/sync", post(save_sync))
         .route("/oauth/start", post(start))
@@ -388,7 +399,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-r2rD6DuVOaW9sVlSeeJEmZf27IYaZuHbQhHt6PTGBNE='; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self' 'sha256-DKFvRLX4IWh5f0YqiB4u4o21y73qtUUyOHQ4StH4Ivc='; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
@@ -402,6 +413,36 @@ async fn forgot_page(State(w): State<Arc<Web>>) -> Result<Response> {
 }
 async fn register_page(State(w): State<Arc<Web>>) -> Result<Response> {
     w.page("register").html()
+}
+async fn passkeys_js() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_bytes!("../templates/passkeys.js"),
+    )
+        .into_response()
+}
+async fn favicon_svg() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_bytes!("../templates/favicon.svg"),
+    )
+        .into_response()
+}
+async fn favicon_ico() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_bytes!("../templates/favicon.ico"),
+    )
+        .into_response()
 }
 async fn provider_icon(Path(name): Path<String>) -> Result<Response> {
     let bytes: &'static [u8] = match name.as_str() {
@@ -423,12 +464,29 @@ async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
     dashboard(&w, user, "").await
 }
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
-    dashboard_codes(w, user, message, Vec::new()).await
+    dashboard_page(w, user, message, "inicio", Vec::new()).await
+}
+async fn dashboard_section(
+    w: &Web,
+    user: auth::User,
+    message: &str,
+    section: &'static str,
+) -> Result<Response> {
+    dashboard_page(w, user, message, section, Vec::new()).await
 }
 async fn dashboard_codes(
     w: &Web,
     user: auth::User,
     message: &str,
+    codes: Vec<String>,
+) -> Result<Response> {
+    dashboard_page(w, user, message, "cuenta", codes).await
+}
+async fn dashboard_page(
+    w: &Web,
+    user: auth::User,
+    message: &str,
+    section: &'static str,
     codes: Vec<String>,
 ) -> Result<Response> {
     let mut page = w.page("dashboard");
@@ -437,6 +495,7 @@ async fn dashboard_codes(
     page.verified = user.verified;
     page.message = message.into();
     page.totp_recovery = codes;
+    page.section = section;
     let db = w.app.db.lock().await;
     let manifest: String = db
         .query_row(
@@ -540,6 +599,13 @@ async fn dashboard_codes(
     if page.totp_pending {
         page.totp_secret = totp_pending;
         page.totp_uri = totp::uri_for(&user.email, &page.totp_secret);
+    }
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT id,COALESCE(name,''),datetime(created,'unixepoch'),CASE WHEN last_used>0 THEN datetime(last_used,'unixepoch') ELSE 'Nunca' END FROM passkeys WHERE access=? ORDER BY id DESC",
+    ) && let Ok(rows) = stmt.query_map([&user.access], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    }) {
+        page.passkeys = rows.flatten().collect();
     }
     let notify_raw: Option<String> = db
         .query_row(

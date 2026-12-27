@@ -84,9 +84,13 @@ pub(super) async fn init(
         END;
         CREATE TABLE IF NOT EXISTS totp(access TEXT PRIMARY KEY,secret TEXT NOT NULL DEFAULT '',pending_secret TEXT,enabled INTEGER NOT NULL DEFAULT 0,recovery TEXT NOT NULL DEFAULT '[]',last_step INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS totp_challenges(token TEXT PRIMARY KEY,access TEXT NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,pw TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS passkeys(id INTEGER PRIMARY KEY AUTOINCREMENT,access TEXT NOT NULL,credential_id TEXT NOT NULL UNIQUE,public_key TEXT NOT NULL,algorithm TEXT NOT NULL DEFAULT 'ES256',name TEXT NOT NULL DEFAULT '',sign_count INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL DEFAULT(unixepoch()),last_used INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS passkey_challenges(id TEXT PRIMARY KEY,challenge TEXT NOT NULL,purpose TEXT NOT NULL,access TEXT,session TEXT,expires INTEGER NOT NULL);
         CREATE TRIGGER IF NOT EXISTS remove_totp AFTER DELETE ON users BEGIN
           DELETE FROM totp WHERE access=old.access;
           DELETE FROM totp_challenges WHERE access=old.access;
+          DELETE FROM passkeys WHERE access=old.access;
+          DELETE FROM passkey_challenges WHERE access=old.access;
         END;
         CREATE TRIGGER IF NOT EXISTS remove_login AFTER DELETE ON users BEGIN
           DELETE FROM sessions WHERE access=old.access;
@@ -332,6 +336,55 @@ pub(super) async fn create_session(
         .execute(
             "INSERT INTO sessions(id,access,expires) SELECT ?,access,unixepoch()+604800 FROM logins WHERE access=? AND password=?",
             params![digest(&token), access, hash],
+        )
+        .map_err(|_| INTERNAL)?;
+    if inserted != 1 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO session_meta(id,created,last_seen,user_agent) VALUES(?,unixepoch(),unixepoch(),?)",
+        params![digest(&token), ua],
+    )
+    .map_err(|_| INTERNAL)?;
+    db.execute(
+        "DELETE FROM attempts WHERE id=?",
+        [digest(&format!("login:{email}"))],
+    )
+    .map_err(|_| INTERNAL)?;
+    drop(db);
+    Ok(token)
+}
+
+pub(super) async fn create_session_passkey(
+    w: &Web,
+    access: &str,
+    email: &str,
+    h: &HeaderMap,
+) -> Result<String> {
+    let token = random()?;
+    let ua: String = h
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let db = w.app.db.lock().await;
+    db.execute(
+        "DELETE FROM sessions WHERE id=? OR expires<=unixepoch()",
+        [w.cookie_id(h)],
+    )
+    .map_err(|_| INTERNAL)?;
+    db.execute(
+        "DELETE FROM session_meta WHERE id NOT IN (SELECT id FROM sessions)",
+        [],
+    )
+    .map_err(|_| INTERNAL)?;
+    let inserted = db
+        .execute(
+            "INSERT INTO sessions(id,access,expires) SELECT ?,access,unixepoch()+604800 FROM logins WHERE access=? AND password IS NOT NULL",
+            params![digest(&token), access],
         )
         .map_err(|_| INTERNAL)?;
     if inserted != 1 {

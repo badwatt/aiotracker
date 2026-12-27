@@ -146,6 +146,10 @@ fn clear_totp_cookie(w: &Web, h: &HeaderMap) -> String {
     w.cookie_named("aio_totp", "", request_secure(h, &w.base), 0)
 }
 
+async fn cuenta(w: &Web, user: auth::User, message: &str) -> Result<Response> {
+    dashboard_section(w, user, message, "cuenta").await
+}
+
 pub(super) async fn form(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
     let challenge = Web::cookie_value(&h, "aio_totp");
     let valid = match challenge {
@@ -295,7 +299,7 @@ pub(super) async fn manage(
         let hash = current_hash(&w, &user.access).await?;
         match auth::password(f.current, Some(hash)).await {
             Err(StatusCode::UNAUTHORIZED) => {
-                return dashboard(&w, user, "La contraseña actual no es correcta.").await;
+                return cuenta(&w, user, "La contraseña actual no es correcta.").await;
             }
             result => {
                 result?;
@@ -314,8 +318,7 @@ pub(super) async fn manage(
                 .map_err(|_| INTERNAL)?;
             if enabled {
                 drop(db);
-                return dashboard(&w, user, "La autenticación en dos pasos ya está activada.")
-                    .await;
+                return cuenta(&w, user, "La autenticación en dos pasos ya está activada.").await;
             }
             let secret = new_secret()?;
             db.execute(
@@ -324,7 +327,7 @@ pub(super) async fn manage(
             )
             .map_err(|_| INTERNAL)?;
             drop(db);
-            dashboard(&w, user, "Escanea el código QR o introduce la clave en tu aplicación de autenticación y confirma con un código de 6 dígitos.").await
+            cuenta(&w, user, "Escanea el código QR o introduce la clave en tu aplicación de autenticación y confirma con un código de 6 dígitos.").await
         }
         "confirm" => {
             let db = w.app.db.lock().await;
@@ -339,11 +342,11 @@ pub(super) async fn manage(
                 .flatten();
             let Some(secret) = pending.filter(|s| !s.is_empty()) else {
                 drop(db);
-                return dashboard(&w, user, "No hay una configuración pendiente.").await;
+                return cuenta(&w, user, "No hay una configuración pendiente.").await;
             };
             let Some(_step) = verify_code(&secret, &f.code, 0)? else {
                 drop(db);
-                return dashboard(
+                return cuenta(
                     &w,
                     user,
                     "Código incorrecto. Comprueba la hora de tu dispositivo e inténtalo de nuevo.",
@@ -379,17 +382,16 @@ pub(super) async fn manage(
                 .map_err(|_| INTERNAL)?;
             if !enabled {
                 drop(db);
-                return dashboard(&w, user, "La autenticación en dos pasos no está activada.")
-                    .await;
+                return cuenta(&w, user, "La autenticación en dos pasos no está activada.").await;
             }
             if !consume_code(&db, &user.access, &f.code)? {
                 drop(db);
-                return dashboard(&w, user, "Código incorrecto o ya utilizado.").await;
+                return cuenta(&w, user, "Código incorrecto o ya utilizado.").await;
             }
             db.execute("DELETE FROM totp WHERE access=?", [&user.access])
                 .map_err(|_| INTERNAL)?;
             drop(db);
-            dashboard(&w, user, "Autenticación en dos pasos desactivada.").await
+            cuenta(&w, user, "Autenticación en dos pasos desactivada.").await
         }
         "recovery" => {
             let (plain, hashes) = recovery_codes()?;
@@ -405,8 +407,7 @@ pub(super) async fn manage(
                 .map_err(|_| INTERNAL)?;
             drop(db);
             if changed != 1 {
-                return dashboard(&w, user, "La autenticación en dos pasos no está activada.")
-                    .await;
+                return cuenta(&w, user, "La autenticación en dos pasos no está activada.").await;
             }
             dashboard_codes(
                 &w,

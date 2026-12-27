@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon.svg">
 <title>{% if view == "dashboard" %}Conexiones{% else %}Acceso{% endif %} · AIOTracker</title>
 <style>
 *{box-sizing:border-box}
@@ -33,7 +35,7 @@ h2{font-size:24px;letter-spacing:-.85px;margin:0 0 10px;font-weight:780}
 .row{min-height:66px;border-bottom:1px solid #28352d;font-weight:650;font-size:16px}
 .row:last-child{border:0}
 .row>svg{color:#afc2b5;margin:0 9px 0 2px}
-.toggle{background:var(--l);width:45px;flex:none;padding:4px;border-radius:22px;margin-left:auto}
+.toggle{background:var(--l);width:45px;flex:none;padding:4px;border-radius:22px;margin-left:auto;justify-content:flex-start}
 .toggle:after{content:'';display:block;width:18px;height:18px;border-radius:100%;background:#122018;margin-left:auto}
 .toggle[aria-checked=false]{background:#647169}
 .toggle[aria-checked=false]:after{margin:0;background:#152019}
@@ -136,6 +138,8 @@ code{display:block;position:relative;background:#111b15;padding:16px;margin-top:
 .session-list .row{border:0;border-bottom:1px solid #28352d;padding:10px 14px;min-height:56px}
 .session-list .row:last-child{border:0}
 .session-list .row button{padding:8px 14px}
+.passkey-add{display:grid;gap:10px;margin-top:14px;max-width:430px}
+.passkey-add button{justify-content:center}
 .session-list .row small{margin-top:2px}
 .admin-diag{margin-top:28px}
 .diag{display:grid;gap:8px;margin:14px 0 0}
@@ -253,14 +257,17 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <form method="post" action="/logout"><button class="secondary">Cerrar sesión</button></form>
 </div></details>
 </aside>{% endif %}
-<main>
+<main{% if view == "dashboard" %} data-section="{{ section }}"{% endif %}>
 {% if !message.is_empty() %}<output role="status">{{ message }}</output>{% endif %}
 {% if view == "login" %}
 <h1>Iniciar sesión</h1><p>Accede a tu conexión con AIOStreams.</p>
 <form class="stack" action="/login" method="post">
 <label>Correo electrónico<input type="email" name="email" autocomplete="username" required maxlength="254"></label>
 <label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label>
-<button>Iniciar sesión</button><a href="/forgot">¿Has olvidado la contraseña?</a>
+<button>Iniciar sesión</button>
+<button type="button" id="passkey-login" class="secondary">Entrar con passkey</button>
+<p id="passkey-status" class="note" role="status"></p>
+<a href="/forgot">¿Has olvidado la contraseña?</a>
 </form>
 {% if registration %}<p class="foot">¿No tienes cuenta? <a href="/register">Crear cuenta</a></p>{% endif %}
 {% else if view == "totp" %}
@@ -485,6 +492,12 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <div class="account-card"><h2>Sesiones activas</h2><p>Estos son los navegadores con sesión iniciada. Puedes cerrar cualquier otra sesión sin cambiar tu contraseña.</p>
 <div class="session-list">{% for (id, label, seen, current) in sessions %}<div class="row"><div>{{ label }}{% if current %} <small class="tag">Esta sesión</small>{% endif %}<small>{% if !seen.is_empty() %}{{ seen }} UTC{% else %}Sin actividad reciente{% endif %}</small></div>{% if !current %}<form method="post" action="/sessions/revoke"><input type="hidden" name="target" value="{{ id }}"><button class="secondary">Cerrar</button></form>{% endif %}</div>{% endfor %}</div>
 {% if sessions.len() > 1 %}<form method="post" action="/sessions/revoke"><input type="hidden" name="target" value="others"><button class="secondary">Cerrar las demás sesiones</button></form>{% endif %}</div>
+<div class="account-card"><h2>Passkeys</h2>
+<p>Inicia sesión con huella, cara o llave de seguridad sin escribir la contraseña.</p>
+{% if passkeys.is_empty() %}<p class="note">Todavía no tienes passkeys.</p>{% else %}<div class="session-list">{% for (id, name, created, last_used) in passkeys %}<div class="row"><div>{{ name }}<small>Creada: {{ created }} UTC · Último uso: {% if last_used == "Nunca" %}Nunca{% else %}{{ last_used }} UTC{% endif %}</small></div><form method="post" action="/passkeys/delete"><input type="hidden" name="id" value="{{ id }}"><button class="secondary">Eliminar</button></form></div>{% endfor %}</div>{% endif %}
+<div class="passkey-add"><label>Nombre de la nueva passkey<input id="passkey-name" maxlength="60" placeholder="Mi móvil"></label><button type="button" id="add-passkey" class="secondary">Añadir passkey</button></div>
+<p id="passkey-status" class="note" role="status"></p>
+</div>
 {% if !admin %}<details class="danger-zone"><summary>Eliminar mi cuenta</summary>
 <p>Se borrarán tu cuenta, tus trackers vinculados, tus credenciales OAuth, tu URL privada de AIOStreams y tus notificaciones. El historial de Trakt, WeTrakr, Simkl o MDBList no se modifica. Esta acción no se puede deshacer.</p>
 <form class="stack" method="post" action="/account"><input type="hidden" name="action" value="delete">
@@ -511,7 +524,8 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <script>const pages = document.querySelectorAll('main > section[id]');
 const links = document.querySelectorAll('nav a');
 function navigate() {
-  const page = Array.from(pages).find(item => '#' + item.id === location.hash) || pages[0];
+  const defaultId = document.querySelector('main').dataset.section || 'inicio';
+  const page = Array.from(pages).find(item => '#' + item.id === location.hash) || document.getElementById(defaultId) || pages[0];
   for (const item of pages) item.hidden = item !== page;
   for (const link of links) {
     if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page');
@@ -597,4 +611,5 @@ if (copy) {
   });
 }</script>
 {% endif %}
+<script src="/passkeys.js" defer></script>
 </body></html>

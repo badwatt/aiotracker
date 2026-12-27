@@ -85,6 +85,7 @@ async fn totp_setup_login_recovery_and_disable_flow() {
     .unwrap();
     assert!(setup.contains("Clave manual"));
     assert!(setup.contains("/totp/qr"));
+    assert!(setup.contains("data-section=\"cuenta\""));
     let secret: String = app
         .db
         .lock()
@@ -123,6 +124,7 @@ async fn totp_setup_login_recovery_and_disable_flow() {
     .unwrap();
     let codes = recovery_values(&confirm);
     assert_eq!(codes.len(), 8);
+    assert!(confirm.contains("data-section=\"cuenta\""));
     let (enabled, recovery): (bool, String) = app
         .db
         .lock()
@@ -435,4 +437,136 @@ async fn dashboard_shows_sync_status_activity_capabilities_and_admin_diagnostics
     assert!(html.contains("Integridad de la base de datos"));
     assert!(html.contains(env!("CARGO_PKG_VERSION")));
     assert!(!html.contains(&manifest));
+}
+
+#[tokio::test]
+async fn passkey_routes_favicons_and_management_work() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let site = listen(routes(Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    })))
+    .await;
+    let http = client();
+    let login_page = http.get(format!("{site}/login")).send().await.unwrap();
+    assert_eq!(login_page.status(), 200);
+    let login_html = login_page.text().await.unwrap();
+    assert!(login_html.contains("rel=\"icon\""));
+    assert!(login_html.contains("passkey-login"));
+    assert!(login_html.contains("/passkeys.js"));
+    for (path, content) in [
+        ("/favicon.svg", "image/svg+xml"),
+        ("/favicon.ico", "image/x-icon"),
+        ("/passkeys.js", "application/javascript"),
+    ] {
+        let response = http.get(format!("{site}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with(content)
+        );
+    }
+    assert_eq!(
+        http.post(format!("{site}/passkeys/register/start"))
+            .header("origin", base)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let cookie = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let start = http
+        .post(format!("{site}/passkeys/register/start"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), 200);
+    let start: serde_json::Value = start.json().await.unwrap();
+    assert!(start["challengeId"].as_str().is_some());
+    assert_eq!(start["options"]["rp"]["id"], "tracker.example");
+    assert_eq!(start["options"]["rp"]["name"], "AIOTracker");
+    let invalid_finish = http
+        .post(format!("{site}/passkeys/register/finish"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .json(&json!({
+            "challengeId": "not-a-challenge",
+            "credentialId": "x",
+            "clientDataJSON": "e30",
+            "attestationObject": "e30"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_finish.status(), 400);
+    let login_start = http
+        .post(format!("{site}/passkeys/login/start"))
+        .header("origin", base)
+        .json(&json!({"email": ADMIN_EMAIL}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_start.status(), 200);
+    let login_start: serde_json::Value = login_start.json().await.unwrap();
+    assert_eq!(login_start["options"]["rpId"], "tracker.example");
+    assert!(login_start["options"]["challenge"].as_str().is_some());
+    let access: String = app
+        .db
+        .lock()
+        .await
+        .query_row("SELECT access FROM logins WHERE admin=1", [], |r| r.get(0))
+        .unwrap();
+    app.db
+        .lock()
+        .await
+        .execute(
+            "INSERT INTO passkeys(access,credential_id,public_key,algorithm,name,sign_count) VALUES(?,?,?,?,?,0)",
+            params![access, "cred-1", "pk", "ES256", "Mi móvil"],
+        )
+        .unwrap();
+    let dashboard = http
+        .get(&site)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(dashboard.contains("Mi móvil"));
+    assert!(dashboard.contains("Añadir passkey"));
+    let deleted = http
+        .post(format!("{site}/passkeys/delete"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&[("id", "1")])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(deleted.contains("Passkey eliminada."));
+    assert!(deleted.contains("data-section=\"cuenta\""));
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row("SELECT COUNT(*) FROM passkeys", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

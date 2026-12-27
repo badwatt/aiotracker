@@ -1,5 +1,9 @@
 use super::*;
 
+async fn cuenta(w: &Web, user: auth::User, message: &str) -> Result<Response> {
+    dashboard_section(w, user, message, "cuenta").await
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(super) enum Change {
@@ -40,7 +44,7 @@ pub(super) async fn change(
 ) -> Result<Response> {
     let user = w.user(&h).await?;
     if user.email == w.admin && !matches!(&form, Change::Password { .. }) {
-        return dashboard(
+        return cuenta(
             &w,
             user,
             "El correo y la baja del administrador se gestionan en el servidor.",
@@ -73,7 +77,7 @@ pub(super) async fn change(
         .map_err(|_| INTERNAL)?;
     match auth::password(current, Some(hash)).await {
         Err(StatusCode::UNAUTHORIZED) => {
-            return dashboard(&w, user, "La contraseña actual no es correcta.").await;
+            return cuenta(&w, user, "La contraseña actual no es correcta.").await;
         }
         result => {
             result?;
@@ -84,7 +88,7 @@ pub(super) async fn change(
             password, confirm, ..
         } => {
             if password != confirm || !auth::valid_password(&password) {
-                return dashboard(&w, user, auth::policy()).await;
+                return cuenta(&w, user, auth::policy()).await;
             }
             let hash = auth::password(password, None).await?;
             let mut db = w.app.db.lock().await;
@@ -110,10 +114,10 @@ pub(super) async fn change(
         }
         Change::Email { email, .. } => {
             let Ok(email) = auth::normalize(&email) else {
-                return dashboard(&w, user, "Introduce un correo válido.").await;
+                return cuenta(&w, user, "Introduce un correo válido.").await;
             };
             if email == user.email {
-                return dashboard(&w, user, "Ya usas ese correo.").await;
+                return cuenta(&w, user, "Ya usas ese correo.").await;
             }
             if let Some(mail) = &w.mail {
                 w.limit("mail-global", 60, 600).await?;
@@ -124,7 +128,7 @@ pub(super) async fn change(
                     check_session(&db, &user)?;
                     if !available(&db, &email)? {
                         drop(db);
-                        return dashboard(&w, user, "Ese correo no está disponible.").await;
+                        return cuenta(&w, user, "Ese correo no está disponible.").await;
                     }
                     db.execute("INSERT OR REPLACE INTO email_changes(session,email,code,expires) VALUES(?,?,?,unixepoch()+1200)", params![user.session,email,digest(&code)]).map_err(|_| INTERNAL)?;
                 }
@@ -140,7 +144,7 @@ pub(super) async fn change(
                 } else {
                     "No se pudo enviar el código. Tu correo no ha cambiado."
                 };
-                return dashboard(&w, user, message).await;
+                return cuenta(&w, user, message).await;
             }
             {
                 let db = w.app.db.lock().await;
@@ -148,7 +152,7 @@ pub(super) async fn change(
                 let free = available(&db, &email)?;
                 drop(db);
                 if !free {
-                    return dashboard(&w, user, "Ese correo no está disponible.").await;
+                    return cuenta(&w, user, "Ese correo no está disponible.").await;
                 }
             }
             let changed = update_email(&w, &user, Some(email), None).await?;
@@ -225,7 +229,7 @@ async fn email_result(
     verified: bool,
 ) -> Result<Response> {
     let Some(email) = email else {
-        return dashboard(
+        return cuenta(
             w,
             user,
             "Código incorrecto o caducado, o correo no disponible.",
@@ -234,7 +238,7 @@ async fn email_result(
     };
     user.email = email;
     user.verified = verified;
-    dashboard(
+    cuenta(
         w,
         user,
         "Correo actualizado. Se han cerrado las demás sesiones.",
@@ -300,6 +304,10 @@ pub(super) async fn remove(w: &Web, actor: &auth::User, email: &str) -> Result<(
         tx.execute("DELETE FROM totp WHERE access=?", [&access])
             .map_err(|_| INTERNAL)?;
         tx.execute("DELETE FROM totp_challenges WHERE access=?", [&access])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM passkeys WHERE access=?", [&access])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM passkey_challenges WHERE access=?", [&access])
             .map_err(|_| INTERNAL)?;
         for id in [
             format!("login:{email}"),
@@ -370,7 +378,7 @@ pub(super) async fn revoke_sessions(
     } else {
         "No se puede cerrar esa sesión. Usa Cerrar sesión para la sesión actual."
     };
-    dashboard(&w, user, message).await
+    cuenta(&w, user, message).await
 }
 
 #[derive(Deserialize)]
