@@ -1,4 +1,5 @@
 use super::*;
+use axum::response::IntoResponse;
 use axum::{http::Uri, routing::any};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -160,6 +161,100 @@ async fn wetrakr_nothing_to_remove_is_idempotent_but_real_errors_fail() {
     assert_eq!(
         remote.send("movie", &movie).await,
         Err(StatusCode::UNPROCESSABLE_ENTITY)
+    );
+}
+
+#[tokio::test]
+async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let phase_router = phase.clone();
+    let calls_router = calls.clone();
+    let router = Router::new().fallback(get(move |uri: Uri| {
+        let phase = phase_router.clone();
+        let calls = calls_router.clone();
+        async move {
+            let path = uri.path().to_owned();
+            calls.lock().await.push(path.clone());
+            if path == "/sync/last_activities" {
+                return match phase.load(Ordering::SeqCst) {
+                    0 | 1 => Json(json!({
+                        "all": "v1",
+                        "favorites": {"all": if phase.load(Ordering::SeqCst) == 0 { "v1" } else { "v2" }}
+                    }))
+                    .into_response(),
+                    _ => {
+                        let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+                        response.headers_mut().insert(
+                            axum::http::header::RETRY_AFTER,
+                            axum::http::HeaderValue::from_static("2"),
+                        );
+                        response
+                    }
+                };
+            }
+            if path == "/sync/tracking/planning/movies" {
+                return Json(json!([{
+                    "movie": {"ids": {"imdb": "tt1"}},
+                    "listed_at": 1735689600
+                }]))
+                .into_response();
+            }
+            Json(json!([])).into_response()
+        }
+    }));
+    let remote = stub(Wetrakr, WATCHLIST, router.clone()).await;
+    let first = remote.read().await.unwrap();
+    assert_eq!(first.watchlist.unwrap()[0]["metaId"], "tt1");
+    {
+        let logged = calls.lock().await;
+        assert_eq!(logged.len(), 3);
+        assert_eq!(logged[0], "/sync/last_activities");
+        assert!(logged.contains(&"/sync/tracking/planning/movies".to_string()));
+        assert!(logged.contains(&"/sync/tracking/planning/shows".to_string()));
+    }
+    calls.lock().await.clear();
+    remote.read().await.unwrap();
+    assert!(
+        calls.lock().await.is_empty(),
+        "cache should avoid duplicate calls"
+    );
+    remote
+        .wetrakr_cache
+        .lock()
+        .await
+        .as_mut()
+        .unwrap()
+        .mark_stale();
+    phase.store(1, Ordering::SeqCst);
+    calls.lock().await.clear();
+    remote.read().await.unwrap();
+    {
+        let logged = calls.lock().await;
+        assert_eq!(logged.len(), 3, "only the changed watchlist should refresh");
+        assert!(logged.contains(&"/sync/last_activities".to_string()));
+    }
+    phase.store(2, Ordering::SeqCst);
+    remote
+        .wetrakr_cache
+        .lock()
+        .await
+        .as_mut()
+        .unwrap()
+        .mark_stale();
+    calls.lock().await.clear();
+    let cached = remote.read().await.unwrap();
+    assert_eq!(cached.watchlist.unwrap()[0]["metaId"], "tt1");
+    assert_eq!(
+        *calls.lock().await,
+        vec!["/sync/last_activities".to_string()],
+        "429 should fall back to the cached snapshot"
+    );
+    calls.lock().await.clear();
+    remote.read().await.unwrap();
+    assert!(
+        calls.lock().await.is_empty(),
+        "cooldown should skip further requests"
     );
 }
 

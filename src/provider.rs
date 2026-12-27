@@ -48,6 +48,8 @@ pub struct Remote {
     http: Client,
     base: String,
     cache: Mutex<Option<import::SimklCache>>,
+    wetrakr_cache: Mutex<Option<import::WetrakrCache>>,
+    wetrakr_cooldown: Mutex<Option<std::time::Instant>>,
     pub(crate) session: Option<oauth::Session>,
 }
 impl Remote {
@@ -76,12 +78,20 @@ impl Remote {
             http,
             base,
             cache: Mutex::new(None),
+            wetrakr_cache: Mutex::new(None),
+            wetrakr_cooldown: Mutex::new(None),
             session: None,
         })
     }
     #[cfg(test)]
     pub(crate) fn test_origin(&mut self, base: &str) {
         self.base = base.into();
+    }
+    async fn wetrakr_rate_limited(&self) -> bool {
+        self.wetrakr_cooldown
+            .lock()
+            .await
+            .is_some_and(|until| until > std::time::Instant::now())
     }
     fn request(&self, path: &str, body: Option<&Value>) -> RequestBuilder {
         let url = format!("{}{path}", self.base);
@@ -113,6 +123,9 @@ impl Remote {
         }
     }
     async fn execute(&self, req: RequestBuilder) -> Result<reqwest::Response> {
+        if self.cfg.service == Wetrakr && self.wetrakr_rate_limited().await {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
         let res = if let Some(session) = &self.session {
             let token = session.bearer(&self.http, None).await?;
             let response = req
@@ -131,9 +144,16 @@ impl Remote {
         } else {
             req.send().await.map_err(|_| UP)?
         };
-        match res.status().as_u16() {
+        let status = res.status();
+        if self.cfg.service == Wetrakr && status == StatusCode::TOO_MANY_REQUESTS {
+            let delay = wetrakr_retry_delay(&res);
+            *self.wetrakr_cooldown.lock().await =
+                Some(std::time::Instant::now() + Duration::from_secs(delay));
+            eprintln!("provider wetrakr rate limited; retry after {delay}s");
+        }
+        match status.as_u16() {
             200..=299 => Ok(res),
-            401 | 403 | 429 => Err(res.status()),
+            401 | 403 | 429 => Err(status),
             408 => Err(UP),
             // Other 4xx responses reject this request permanently; retrying would block the queue.
             400..=499 => Err(StatusCode::UNPROCESSABLE_ENTITY),
@@ -172,6 +192,19 @@ impl Remote {
         }
         Ok(())
     }
+}
+fn wetrakr_retry_delay(res: &reqwest::Response) -> u64 {
+    let parse = |name: &str| {
+        res.headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    };
+    parse("retry-after")
+        .or_else(|| parse("x-quota-reset"))
+        .or_else(|| parse("ratelimit-reset"))
+        .unwrap_or(60)
+        .clamp(1, 86_400)
 }
 fn only_nothing_to_remove(value: &Value) -> bool {
     match value {

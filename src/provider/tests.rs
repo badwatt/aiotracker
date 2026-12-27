@@ -196,7 +196,7 @@ async fn providers_round_trip_and_fail_closed() {
  if bad.load(Ordering::SeqCst) && (p.contains("planning")||p.contains("watchlist")||p.contains("activities")){return Err(StatusCode::TOO_MANY_REQUESTS)}
  let movie=json!({"ids":{"imdb":"tt123","simkl":1}});let show=json!({"ids":{"imdb":"tt456","simkl":2}});let episodes=json!([{"number":2,"episodes":[{"number":7,"watched_at":"2025-01-01T00:00:00Z"}]}]);
  Ok(Json(match p{
- "/sync/activities"=>json!({"all":"v1"}),"/sync/all-items"=>json!({"movies":[{"movie":movie,"status":"plantowatch","user_rating":8}],"shows":[{"show":show,"status":"watching","seasons":episodes}]}),
+ "/sync/activities"=>json!({"all":"v1"}),"/sync/last_activities"=>json!({"all":"v1","movies":{"all":"v1"},"shows":{"all":"v1"},"episodes":{"all":"v1"},"favorites":{"all":"v1"},"ratings":{"all":"v1"}}),"/sync/all-items"=>json!({"movies":[{"movie":movie,"status":"plantowatch","user_rating":8}],"shows":[{"show":show,"status":"watching","seasons":episodes}]}),
  "/sync/playback" if service==Simkl=>json!([{"movie":movie,"progress":35}]),
  "/movies/1"=>json!({"runtime":100}),
  "/sync/playback" if service==Trakt=>{assert!(uri.query().unwrap().contains("extended=full"));json!([{"movie":{"ids":movie["ids"],"runtime":100},"progress":35}])},
@@ -270,10 +270,15 @@ async fn providers_round_trip_and_fail_closed() {
             assert_eq!(body["movies"][0]["ids"]["imdb"], "tt123");
         }
         fail.store(true, Ordering::SeqCst);
-        assert!(matches!(
-            remote.read().await,
-            Err(StatusCode::TOO_MANY_REQUESTS)
-        ));
+        let failed = remote.read().await;
+        if service == Wetrakr {
+            assert!(
+                failed.is_ok(),
+                "Wetrakr should serve its cached snapshot on 429"
+            );
+        } else {
+            assert!(matches!(failed, Err(StatusCode::TOO_MANY_REQUESTS)));
+        }
         server.abort();
     }
 }

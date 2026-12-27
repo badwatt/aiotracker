@@ -557,13 +557,15 @@ async fn pull<T: Tracker>(
                 )
                 .await;
             }
-            app.alert_for(
-                &digest(&token),
-                "pull",
-                "AIOTracker: error leyendo el historial",
-                &detail,
-            )
-            .await;
+            if error != StatusCode::TOO_MANY_REQUESTS {
+                app.alert_for(
+                    &digest(&token),
+                    "pull",
+                    "AIOTracker: error leyendo el historial",
+                    &detail,
+                )
+                .await;
+            }
             return Err(error);
         }
     };
@@ -652,8 +654,10 @@ async fn push<T: Tracker>(
                 )
                 .await;
             }
-            app.alert_for(&key, "push", "AIOTracker: error enviando evento", &detail)
-                .await;
+            if status != StatusCode::TOO_MANY_REQUESTS {
+                app.alert_for(&key, "push", "AIOTracker: error enviando evento", &detail)
+                    .await;
+            }
             return Err(status);
         }
         let db = app.db.lock().await;

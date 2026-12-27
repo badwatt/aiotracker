@@ -2,7 +2,9 @@ use super::*;
 mod simkl;
 #[cfg(test)]
 mod simkl_test;
+mod wetrakr;
 pub(super) use simkl::SimklCache;
+pub(super) use wetrakr::WetrakrCache;
 
 fn timestamp(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
@@ -311,13 +313,16 @@ impl Remote {
     }
     pub(super) async fn load(&self) -> Result<Snapshot> {
         let f = self.features();
+        let svc = self.cfg.service;
+        if svc == Wetrakr {
+            return self.load_wetrakr().await;
+        }
         let mut out = Snapshot {
             watched: f.history.then(|| json!({"movies":[],"episodes":[]})),
             watchlist: f.favourites.then(Vec::new),
             ratings: f.ratings.then(Vec::new),
             items: vec![],
         };
-        let svc = self.cfg.service;
         if svc == Simkl && (f.history || f.favourites || f.ratings) {
             self.simkl_library(&mut out).await?;
         }
