@@ -90,7 +90,7 @@ La primera vez se crea la cuenta de administrador con `ADMIN_EMAIL` y `ADMIN_PAS
 Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al compilar; nunca se introducen en la web.
 
 1. En **Inicio → Sincronización**, elige qué datos sincronizar.
-2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, pulsa **Copiar URL** y pega el enlace privado en AIOStreams.
+2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, el enlace privado aparecerá en Inicio. Pulsa el icono de copia a su derecha y pégalo en AIOStreams. Evita compartir capturas donde se vea el enlace.
 3. El primer proveedor se activa automáticamente. Conectar o reconectar otros proveedores no cambia el tracker activo. Para cambiarlo, pulsa **Usar** junto al que prefieras.
 4. Para cambiar qué sincroniza el tracker activo, ajusta los interruptores y pulsa **Guardar**. No hace falta volver a autorizarlo.
 5. En **⋯ → Desvincular** eliminas un proveedor y sus credenciales locales. Si es el tracker activo y hay otros vinculados, primero debes pulsar **Usar** en otro; si es el único, se avisa de que se detendrá la sincronización. El historial del proveedor no se modifica.

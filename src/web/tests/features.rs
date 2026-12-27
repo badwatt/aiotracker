@@ -85,6 +85,7 @@ async fn totp_setup_login_recovery_and_disable_flow() {
     .unwrap();
     assert!(setup.contains("Clave manual"));
     assert!(setup.contains("/totp/qr"));
+    assert!(setup.contains("id=\"cuenta-totp\" open"));
     assert!(setup.contains("data-section=\"cuenta\""));
     let secret: String = app
         .db

@@ -275,7 +275,12 @@ async fn pkce_callback_rotation_and_revocation() {
             .await
             .unwrap();
         assert!(!html.contains("access1"));
-        assert!(html.contains("manifest.json"));
+        assert!(html.contains("manifest.json</code>"));
+        assert!(html.contains("aria-label=\"Copiar enlace privado\""));
+        assert!(!html.contains("Ver URL"));
+        assert!(!html.contains("PRIMEROS PASOS"));
+        let nav = html.split_once("</nav>").unwrap().0;
+        assert_eq!(nav.matches("href=\"#actividad\"").count(), 1);
         let token = html
             .split("/")
             .find(|part| part.len() == 64)

@@ -401,7 +401,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self' 'sha256-UfI6cOfuxSREYejbCggaeQZMCFM4/g7Pp/pnD9nrsg4='; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self' 'sha256-949LZs+6OA7JZMxSUbPrXMgPWXQuGwAvDcy66aoojWE='; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res

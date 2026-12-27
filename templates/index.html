@@ -92,9 +92,7 @@ summary::-webkit-details-marker{display:none}
 .account .pop a:hover{background:#ffffff18}
 .account .pop button{margin-top:8px}
 .account .pop button.secondary{color:#ffb4a9}
-.account-card{border-bottom:1px solid #303d34;padding:0 0 26px;margin:0 0 26px}
-.account-card h2{font-size:20px;margin:0 0 8px}
-.account-card form{margin-top:18px;max-width:430px}
+
 .danger-zone{border:1px solid #6b403a;border-radius:14px;padding:0 18px;margin-top:30px}
 .danger-zone>summary{padding:16px 0;color:#ffb4a9;font-weight:650}
 .danger-zone[open]{padding-bottom:18px}
@@ -107,8 +105,11 @@ summary::-webkit-details-marker{display:none}
 .hero .art{z-index:-1}
 .hero h1{font-size:clamp(50px,6.2vw,86px)}
 .hero .empty{font-size:clamp(34px,4vw,56px);letter-spacing:-.05em;max-width:10em}
-.manifest{display:inline}
-.manifest summary{display:inline-flex}
+.manifest{display:flex;align-items:center;gap:8px;padding:5px 5px 5px 16px;border-radius:14px;background:#101b14ed;border:1px solid #ffffff24;max-width:36rem;min-width:0}
+.manifest code{background:none;padding:6px 0;margin:0;flex:1;min-width:0;font:clamp(12px,3.3vw,14px)/1.5 ui-monospace,monospace;color:#f1faef}
+#copy{background:#ffffff0d;color:#dcf4d8;width:44px;height:44px;padding:0;flex:none;border-radius:10px}
+.hero .manifest-note{color:#c3d4c7;margin-top:8px}
+#copy-status:not(:empty){color:var(--l);margin-right:8px;font-weight:650}
 code{display:block;position:relative;background:#111b15;padding:16px;margin-top:12px;border-radius:10px;user-select:all;color:var(--l)}
 .icon.trakt,.icon.wetrakr,.icon.simkl,.icon.mdblist{color:inherit;background:#1a261f}
 .icon.simkl{background:#e7efe8}
@@ -238,7 +239,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
   .services h2{margin-bottom:6px}
   .actions button{width:100%}
   .menu .pop{right:0}
-  .account-card form,.danger-zone form{max-width:none}
+  .danger-zone form{max-width:none}
   .panel{padding:20px}
 }
 @media(max-width:380px){
@@ -258,28 +259,54 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .activity-summary .button{padding:10px 16px;font-size:13px;white-space:nowrap;background:transparent;border:1px solid #526456;color:var(--l)}
 .activity-page{max-width:920px}
 .activity-page>p{margin-bottom:20px}
-.hero-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.sync-button{color:#edf4ee;background:transparent;border:1px solid #6f8775;font-weight:650}
-.sync-button:hover{background:#ffffff12}
-.account-page{max-width:1040px}
-.account-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
-.account-head h1{margin:0}
-.account-head p{margin:8px 0 0}
-.account-layout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:30px;align-items:start;margin-top:26px}
-.account-nav{position:sticky;top:24px;display:grid;gap:4px}
-.account-nav a{display:block;padding:10px 12px;border-radius:9px;color:#b9c3bc;text-decoration:none;font-size:14px;font-weight:650}
-.account-nav a:hover{background:#1e2c23;color:var(--l)}
-.account-nav .nav-danger{color:#ffb4a9}
-.account-content{display:grid;gap:18px;min-width:0}
-.account-page .account-card{background:#17221c;border:1px solid #2c3d32;border-radius:14px;padding:22px;margin:0}
-.account-page .account-card h2{font-size:19px;margin:0 0 6px}
-.account-page .account-card p{color:#a9b9ad;font-size:14px;margin:0 0 4px}
-.account-page .account-card form{margin-top:16px;max-width:460px}
-.account-group{display:grid;gap:18px;scroll-margin-top:24px}
-.account-page [id]{scroll-margin-top:24px}
-.account-page .danger-zone{margin-top:0;background:#1d1715}
-.account-page .danger-zone>summary{padding:0}
-.account-page .danger-zone[open]{padding:22px}
+.tracker-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;margin:6px 0 22px}
+.tracker-title h1{margin:0}
+.sync-button{min-height:56px;padding:0 30px 0 24px;gap:12px;background:var(--l);color:#11200e;letter-spacing:-.5px;font:800 19px system-ui;box-shadow:0 4px 14px #0a160d42,inset 0 1px #ffffff70}
+.sync-button:disabled{opacity:1;cursor:progress}
+#copy:hover{background:#ffffff1a;color:var(--l)}
+.hero .tracker-title+p{margin:0 0 8px;max-width:none;font-weight:600;font-size:14px}
+@media(prefers-reduced-motion:no-preference){
+  .sync-button{transition:transform .16s,filter .16s}
+  .sync-button:hover:enabled{transform:scale(1.04)}
+  .sync-button:active:enabled{transform:scale(.97)}
+  .sync-button:disabled svg{animation:sync-turn 1s linear infinite}
+  @keyframes sync-turn{to{transform:rotate(360deg)}}
+}
+@media(max-width:700px){
+  .tracker-title{flex-direction:column;align-items:flex-start}
+  .sync-button{min-height:50px}
+}
+.account-page{max-width:950px;margin-inline:auto}
+.account-head{display:flex;align-items:center;gap:clamp(14px,3vw,26px);padding-block:8px 26px}
+.account-head b{display:grid;place-items:center;flex:none;width:clamp(64px,9vw,100px);aspect-ratio:1;border-radius:50%;font-size:clamp(28px,4vw,48px);background:var(--l);color:#16311c}
+.account-head h1{margin:0 0 4px}
+.account-head p{margin:0;font-size:15px}
+.account-page>h2{font-size:21px;margin:22px 0 10px}
+.settings{background:#17231c;border-radius:16px}
+.setting{scroll-margin:20px}
+.setting+.setting{border-top:1px solid #304136}
+.setting>summary{display:grid;grid-template-columns:24px minmax(0,1fr) auto 10px;align-items:center;gap:16px;padding:20px;font-weight:650;border-radius:12px}
+.setting>summary:hover{background:#ffffff08}
+.setting>summary svg{color:#bad0bf}
+.setting>summary small{margin:0;text-align:right}
+.setting>summary:after{content:'';width:7px;height:7px;border:solid #a6b5ac;border-width:0 2px 2px 0;transform:rotate(45deg);justify-self:center}
+.setting[open]>summary:after{transform:rotate(225deg)}
+.setting[open]>summary svg,.setting>summary .enabled{color:var(--l)}
+.setting-body{padding:0 20px 24px 60px;font-size:14px}
+.setting-body p{margin:0 0 14px}
+.setting-body>.stack{max-width:460px;margin-top:16px}
+.setting-body>.stack button,.setting-body>.stack input{justify-self:start}
+.setting-body>.stack+.stack{padding-top:18px;border-top:1px solid #304136}
+.session-list .row{justify-content:space-between;flex-wrap:wrap}
+.session-list+.stack,.session-list+form{margin-top:14px}
+@media(max-width:600px){
+  .setting>summary{grid-template-columns:24px minmax(0,1fr) 12px;gap:2px 12px;padding:16px}
+  .setting>summary svg,.setting>summary:after{grid-row:1/3}
+  .setting>summary:after{grid-column:3}
+  .setting>summary small{grid-column:2;text-align:left}
+  .setting-body{padding:0 16px 18px}
+  .account-head{padding-bottom:10px}
+}
 .diag-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:16px}
 .diag-grid>div{background:#111a15;border:1px solid #293b30;border-radius:10px;padding:12px 14px;min-width:0}
 .diag-grid span{display:block;color:#9eafa2;font-size:12px;margin-bottom:4px}
@@ -307,9 +334,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .prefs-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .notifications-page input[name=min_interval_secs]{max-width:220px}
 @media(max-width:760px){
-  .account-layout{grid-template-columns:1fr;gap:16px}
-  .account-nav{position:static;display:flex;overflow-x:auto;gap:6px;padding-bottom:4px}
-  .account-nav a{white-space:nowrap;padding:8px 12px;background:#1a271f;border:1px solid #2c3d32}
+
   .type-grid{grid-template-columns:1fr}
   .activity-summary{flex-wrap:wrap}
   .activity-summary .button{margin-left:50px}
@@ -323,7 +348,6 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 {% if view == "dashboard" %}
 <nav aria-label="Principal">
 <a href="#inicio"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>Inicio</a>
-<a href="#actividad"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg>Actividad</a>
 <a href="#actividad"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg>Actividad</a>
 <a href="#avisos"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 21H14"/></svg>Notificaciones</a>
 {% if admin %}<a href="#usuarios"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 21V19A6 6 0 0 1 9 13H11A6 6 0 0 1 17 19V21M10 3A4 4 0 1 0 10 11A4 4 0 1 0 10 3M17 4Q23 7 17 10M19 14Q23 15 22 21"/></svg>Usuarios</a>{% endif %}
@@ -390,17 +414,16 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <circle cx="296" cy="142" r="92" fill="#192d20"/><circle cx="296" cy="142" r="76" stroke="#c0f479" stroke-width="11" fill="none" stroke-dasharray="361 117" transform="rotate(-49 296 142)"/><path d="M279 106L332 142L279 178Z" fill="#c0f479" stroke="#c0f479" stroke-width="6" stroke-linejoin="round"/></svg>
 {% if !manifest.is_empty() %}
 <em>TRACKER ACTIVO</em>
+<div class="tracker-title">
 <h1{% if connected.len() <= 5 %} class="short"{% endif %}>{{ connected }}</h1>
-<p>Tu enlace privado para AIOStreams</p>
-<div class="hero-actions">
-<button id="copy" type="button" aria-live="polite" hidden><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M9 9H21V21H9ZM15 6V3H3V15H6"/></svg><span>Copiar URL</span></button>
-<form method="post" action="/sync-now"><button class="sync-button" type="submit"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M20 11A8 8 0 0 0 5.6 6.6L3 9M3 4V9H8M4 13A8 8 0 0 0 18.4 17.4L21 15M21 20V15H16"/></svg>Sync</button></form>
+<form method="post" action="/sync-now"><button class="sync-button" type="submit"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M20 11A8 8 0 0 0 5.6 6.6L3 9M3 4V9H8M4 13A8 8 0 0 0 18.4 17.4L21 15M21 20V15H16"/></svg><span>Sync</span></button></form>
 </div>
-<details class="manifest">
-<summary class="button ghost"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M2 12Q12 -3 22 12Q12 27 2 12ZM12 9a3 3 0 1 0 .1 0"/></svg>Ver URL</summary>
+<p>Tu enlace privado para AIOStreams</p>
+<div class="manifest">
 <code>{{ manifest }}</code>
-<small>No compartas este enlace: da acceso a tu historial.</small>
-</details>
+<button id="copy" type="button" aria-label="Copiar enlace privado" title="Copiar enlace privado" hidden><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg></button>
+</div>
+<small class="manifest-note"><span id="copy-status" role="status"></span>No compartas este enlace: da acceso a tu historial.</small>
 {% else %}
 <em>PRIMEROS PASOS</em>
 <h1 class="empty">Conecta tu tracker</h1>
@@ -530,26 +553,38 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <small>La prueba se envía a todos los canales activos. Los botones de cada canal prueban solo ese canal.</small>
 </form></section>
 <section class="panel account-page" id="cuenta" tabindex="-1">
-<div class="account-head"><div><h1>Mi cuenta</h1><p>{{ email }}{% if verified %} · Email verificado{% else %} · Email no verificado{% endif %}</p></div>{% if admin %}<span class="badge">Administrador</span>{% endif %}</div>
+<header class="account-head">
+<b aria-hidden="true">{{ email.chars().next().unwrap_or('A').to_ascii_uppercase() }}</b>
+<div><h1>Mi cuenta</h1><p>{{ email }}</p>{% if admin %}<small class="tag">Administrador</small>{% endif %}</div>
+</header>
 {% if !totp_recovery.is_empty() %}<div class="recovery-codes"><h2>Guarda estos códigos de recuperación</h2><p>Sirven para entrar si pierdes tu aplicación de autenticación. Cada código se puede usar una sola vez. No se mostrarán de nuevo.</p><ul>{% for code in totp_recovery %}<li>{{ code }}</li>{% endfor %}</ul></div>{% endif %}
-<div class="account-layout">
-<nav class="account-nav" aria-label="Secciones de Mi cuenta">
-<a href="#cuenta-seguridad">Seguridad</a>
-<a href="#cuenta-correo">Correo</a>
-<a href="#cuenta-passkeys">Passkeys</a>
-<a href="#cuenta-sesiones">Sesiones</a>
-{% if admin %}<a href="#cuenta-diagnostico">Diagnóstico</a>{% else %}<a href="#cuenta-eliminar" class="nav-danger">Eliminar cuenta</a>{% endif %}
-</nav>
-<div class="account-content">
-<div class="account-group" id="cuenta-seguridad">
-<div class="account-card"><h2>Contraseña</h2><p>Usa al menos 15 caracteres. Al cambiarla se cerrarán todas tus sesiones.</p>
+<h2>Perfil y acceso</h2>
+<div class="settings">
+<details class="setting" id="cuenta-correo"{% if !pending_email.is_empty() %} open{% endif %}>
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5H21V19H3ZM3 6L12 13L21 6"/></svg><span>Correo electrónico</span>{% if !pending_email.is_empty() %}<small>Pendiente de confirmar</small>{% else if verified %}<small class="enabled">Email verificado</small>{% else %}<small>Email no verificado</small>{% endif %}</summary>
+<div class="setting-body">{% if admin %}<p class="admin-note">El correo del administrador se configura con ADMIN_EMAIL en el servidor.</p>
+{% else %}<p>{% if smtp %}Te enviaremos un código al nuevo correo. Tu dirección actual seguirá activa hasta confirmarlo.{% else %}El cambio es inmediato. El correo quedará sin verificar hasta que el servidor configure SMTP.{% endif %}</p>
+<form class="stack" method="post" action="/account#cuenta"><input type="hidden" name="action" value="email">
+<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<label>Nuevo correo<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
+<button>Cambiar correo</button></form>
+{% if !pending_email.is_empty() %}<form class="stack" method="post" action="/account#cuenta"><input type="hidden" name="action" value="confirm">
+<p class="admin-note">Pendiente de confirmar: <strong>{{ pending_email }}</strong>. Escribe el código recibido en ese correo.</p>
+<label>Código de confirmación<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32"></label>
+<button>Confirmar nuevo correo</button></form>{% endif %}{% endif %}</div>
+</details>
+<details class="setting" id="cuenta-seguridad">
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 10H19V21H5ZM8 10V7a4 4 0 0 1 8 0v3M12 14V17"/></svg><span>Contraseña</span><small>Cambiar contraseña</small></summary>
+<div class="setting-body"><p>Usa al menos 15 caracteres. Al cambiarla se cerrarán todas tus sesiones.</p>
 <form class="stack" method="post" action="/account"><input type="hidden" name="action" value="password">
 <label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
 <label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>
 <label>Repite la nueva contraseña<input type="password" name="confirm" autocomplete="new-password" minlength="15" maxlength="128" required></label>
 <button>Cambiar contraseña</button></form></div>
-<div class="account-card"><h2>Autenticación en dos pasos</h2>
-{% if totp_pending %}
+</details>
+<details class="setting" id="cuenta-totp"{% if totp_pending %} open{% endif %}>
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9"/></svg><span>Autenticación en dos pasos</span>{% if totp_pending %}<small>Pendiente de activar</small>{% else if totp_enabled %}<small class="enabled">Activada</small>{% else %}<small>Desactivada</small>{% endif %}</summary>
+<div class="setting-body">{% if totp_pending %}
 <p>Escanea este código QR con tu aplicación de autenticación (Google Authenticator, Aegis, 1Password…) o introduce la clave manualmente. Después confirma con el código de 6 dígitos.</p>
 <img class="totp-qr" src="/totp/qr" alt="Código QR para configurar TOTP" width="180" height="180">
 <p>Clave manual: <code class="totp-secret">{{ totp_secret }}</code></p>
@@ -571,34 +606,36 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
 <button>Activar autenticación en dos pasos</button></form>
 {% endif %}</div>
-</div>
-<div class="account-card" id="cuenta-correo"><h2>Correo electrónico</h2>
-{% if admin %}<p class="admin-note">El correo del administrador se configura con ADMIN_EMAIL en el servidor.</p>
-{% else %}<p>{% if smtp %}Te enviaremos un código al nuevo correo. Tu dirección actual seguirá activa hasta confirmarlo.{% else %}El cambio es inmediato. El correo quedará sin verificar hasta que el servidor configure SMTP.{% endif %}</p>
-<form class="stack" method="post" action="/account#cuenta"><input type="hidden" name="action" value="email">
-<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
-<label>Nuevo correo<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
-<button>Cambiar correo</button></form>
-{% if !pending_email.is_empty() %}<form class="stack" method="post" action="/account#cuenta"><input type="hidden" name="action" value="confirm">
-<p class="admin-note">Pendiente de confirmar: <strong>{{ pending_email }}</strong>. Escribe el código recibido en ese correo.</p>
-<label>Código de confirmación<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32"></label>
-<button>Confirmar nuevo correo</button></form>{% endif %}{% endif %}</div>
-<div class="account-card" id="cuenta-passkeys"><h2>Passkeys</h2>
-<p>Inicia sesión con huella, cara o llave de seguridad sin escribir la contraseña.</p>
+</details>
+<details class="setting" id="cuenta-passkeys">
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M14 13a6 6 0 1 1 0-4H22V13H19V16H16V13ZM6 11h.1"/></svg><span>Passkeys</span><small>{% if passkeys.is_empty() %}Sin configurar{% else %}{{ passkeys.len() }} en uso{% endif %}</small></summary>
+<div class="setting-body"><p>Inicia sesión con huella, cara o llave de seguridad sin escribir la contraseña.</p>
 {% if passkeys.is_empty() %}<p class="note">Todavía no tienes passkeys.</p>{% else %}<div class="session-list">{% for (id, name, created, last_used) in passkeys %}<div class="row"><div>{{ name }}<small>Creada: {{ created }} UTC · Último uso: {% if last_used == "Nunca" %}Nunca{% else %}{{ last_used }} UTC{% endif %}</small></div><form method="post" action="/passkeys/delete#cuenta"><input type="hidden" name="id" value="{{ id }}"><button class="secondary">Eliminar</button></form></div>{% endfor %}</div>{% endif %}
 <div class="passkey-add"><label>Nombre de la nueva passkey<input id="passkey-name" maxlength="60" placeholder="Mi móvil"></label><button type="button" id="add-passkey" class="secondary">Añadir passkey</button></div>
-<p id="passkey-status" class="note" role="status"></p>
+<p id="passkey-status" class="note" role="status"></p></div>
+</details>
 </div>
-<div class="account-card" id="cuenta-sesiones"><h2>Sesiones activas</h2><p>Estos son los navegadores con sesión iniciada. Puedes cerrar cualquier otra sesión sin cambiar tu contraseña.</p>
+<h2>Dispositivos{% if admin %} y servidor{% endif %}</h2>
+<div class="settings">
+<details class="setting" id="cuenta-sesiones">
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4H16V8M10 17H3V4M8 17V21M5 21H11M14 11H21V21H14Z"/></svg><span>Sesiones activas</span><small>{{ sessions.len() }}</small></summary>
+<div class="setting-body"><p>Estos son los navegadores con sesión iniciada. Puedes cerrar cualquier otra sesión sin cambiar tu contraseña.</p>
 <div class="session-list">{% for (id, label, seen, current) in sessions %}<div class="row"><div>{{ label }}{% if current %} <small class="tag">Esta sesión</small>{% endif %}<small>{% if !seen.is_empty() %}{{ seen }} UTC{% else %}Sin actividad reciente{% endif %}</small></div>{% if !current %}<form method="post" action="/sessions/revoke#cuenta"><input type="hidden" name="target" value="{{ id }}"><button class="secondary">Cerrar</button></form>{% endif %}</div>{% endfor %}</div>
 {% if sessions.len() > 1 %}<form method="post" action="/sessions/revoke#cuenta"><input type="hidden" name="target" value="others"><button class="secondary">Cerrar las demás sesiones</button></form>{% endif %}</div>
-{% if admin %}<div class="account-card" id="cuenta-diagnostico"><h2>Diagnóstico del servidor</h2><p>Estado de la base de datos y del servicio.</p><div class="diag-grid">{% for (label,value) in diagnostics %}<div><span>{{ label }}</span><strong>{{ value }}</strong></div>{% endfor %}</div></div>
-{% else %}<details class="danger-zone" id="cuenta-eliminar"><summary>Eliminar mi cuenta</summary>
+</details>
+{% if admin %}
+<details class="setting" id="cuenta-diagnostico">
+<summary><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 4H21V10H3ZM3 14H21V20H3ZM6 7H7M6 17H7"/></svg><span>Diagnóstico del servidor</span><small>Estado del servicio</small></summary>
+<div class="setting-body"><div class="diag-grid">{% for (label,value) in diagnostics %}<div><span>{{ label }}</span><strong>{{ value }}</strong></div>{% endfor %}</div></div>
+</details>
+{% endif %}
+</div>
+{% if !admin %}<details class="danger-zone" id="cuenta-eliminar"><summary>Eliminar mi cuenta</summary>
 <p>Se borrarán tu cuenta, tus trackers vinculados, tus credenciales OAuth, tu URL privada de AIOStreams y tus notificaciones. El historial de Trakt, WeTrakr, Simkl o MDBList no se modifica. Esta acción no se puede deshacer.</p>
 <form class="stack" method="post" action="/account#cuenta"><input type="hidden" name="action" value="delete">
 <label>Confirma con tu contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
 <button>Eliminar mi cuenta definitivamente</button></form></details>{% endif %}
-</div></div></section>
+</section>
 {% if admin %}
 <section class="panel" id="usuarios" tabindex="-1">
 <h1>Administrar usuarios</h1>
@@ -626,6 +663,7 @@ function navigate() {
     if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  if (hashTarget?.matches('.setting, .danger-zone')) hashTarget.open = true;
   if (hashTarget && !hashTarget.matches('main > section')) hashTarget.scrollIntoView({block: 'start'});
   else window.scrollTo(0, 0);
 }
@@ -681,22 +719,33 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
   for (const menu of document.querySelectorAll('details[open]')) {
+    if (!menu.contains(event.target)) continue;
     menu.open = false;
     menu.querySelector('summary').focus();
   }
 });
+const sync = document.querySelector('.sync-button');
+if (sync) {
+  sync.form.addEventListener('submit', () => {
+    sync.disabled = true;
+    sync.querySelector('span').textContent = 'Sincronizando…';
+  });
+  window.addEventListener('pageshow', () => {
+    sync.disabled = false;
+    sync.querySelector('span').textContent = 'Sync';
+  });
+}
 const copy = document.getElementById('copy');
 if (copy) {
   const url = document.querySelector('.manifest code');
-  const label = copy.querySelector('span');
+  const label = document.getElementById('copy-status');
+  let reset;
   copy.hidden = false;
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(url.textContent);
       label.textContent = 'URL copiada';
-      setTimeout(() => label.textContent = 'Copiar URL', 2500);
     } catch {
-      url.parentElement.open = true;
       const range = document.createRange();
       range.selectNodeContents(url);
       const selection = window.getSelection();
@@ -704,6 +753,8 @@ if (copy) {
       selection.addRange(range);
       label.textContent = 'Copia la URL seleccionada';
     }
+    clearTimeout(reset);
+    reset = setTimeout(() => label.textContent = '', 3500);
   });
 }</script>
 {% endif %}
