@@ -165,6 +165,45 @@ async fn wetrakr_nothing_to_remove_is_idempotent_but_real_errors_fail() {
 }
 
 #[tokio::test]
+async fn provider_snapshot_cache_reuses_data_and_invalidates_after_write() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let router = Router::new().fallback(any(move |method: axum::http::Method, _uri: Uri| {
+        let counter = counter.clone();
+        async move {
+            if method == axum::http::Method::GET {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"movies":[{"ids":{"imdb":"tt1"}}],"shows":[]})).into_response()
+            } else {
+                Json(json!({"added":{"movies":1}})).into_response()
+            }
+        }
+    }));
+    let mut remote = stub(Mdblist, WATCHLIST, router).await;
+    remote.refresh_interval = Duration::from_secs(300);
+    let first = remote.read().await.unwrap();
+    assert_eq!(first.watchlist.unwrap()[0]["metaId"], "tt1");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    remote.read().await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "cached snapshot should be reused"
+    );
+    let event: Event = serde_json::from_value(json!({
+        "id":"cache-write","event":"watchlisted","at":123,"metaId":"tt1","ids":{"imdb":"tt1"}
+    }))
+    .unwrap();
+    remote.send("movie", &event).await.unwrap();
+    remote.read().await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "write should invalidate the snapshot"
+    );
+}
+
+#[tokio::test]
 async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429() {
     let phase = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(Mutex::new(Vec::new()));

@@ -430,6 +430,8 @@ async fn dashboard_shows_sync_status_activity_capabilities_and_admin_diagnostics
         .unwrap();
     assert!(html.contains("Última petición de AIOStreams"));
     assert!(html.contains("Actividad reciente"));
+    assert!(html.contains("Conexión"));
+    assert!(html.contains("Incidencia"));
     assert!(html.contains("Capacidades y límites"));
     assert!(html.contains("No se envían retiradas de favoritos"));
     assert!(html.contains("Requiere reconexión"));

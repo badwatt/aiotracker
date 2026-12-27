@@ -56,7 +56,7 @@ struct Page {
     section: &'static str,
     passkeys: Vec<(i64, String, String, String)>,
     sessions: Vec<(String, String, String, bool)>,
-    activity: Vec<(String, String, String)>,
+    activity: Vec<(String, String, String, String, bool)>,
     sync_status: Vec<(String, String)>,
     totp_enabled: bool,
     totp_pending: bool,
@@ -575,8 +575,23 @@ async fn dashboard_page(
     );
     if let Ok(mut stmt) = db.prepare(
         "SELECT kind,detail,datetime(created,'unixepoch') FROM activity WHERE account=? ORDER BY id DESC LIMIT 30",
-    ) && let Ok(rows) = stmt.query_map([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
-        page.activity = rows.filter_map(|r| r.ok()).collect();
+    ) && let Ok(rows) = stmt.query_map([&key], |r| {
+        let kind: String = r.get(0)?;
+        let detail: String = r.get(1)?;
+        let when: String = r.get(2)?;
+        let failed = detail.contains("HTTP ")
+            || detail.contains("devolvio")
+            || detail.contains("supero")
+            || detail.contains("rate limit");
+        let label = match kind.as_str() {
+            "pull" => "Lectura",
+            "push" => "Envío",
+            "auth" => "Conexión",
+            _ => "Actividad",
+        };
+        Ok((kind, label.to_string(), detail, when, failed))
+    }) {
+        page.activity = rows.filter_map(|row| row.ok()).collect();
     }
     if let Ok(mut stmt) = db.prepare(
         "SELECT s.id,COALESCE(sm.user_agent,''),CASE WHEN sm.last_seen IS NOT NULL THEN datetime(sm.last_seen,'unixepoch') ELSE '' END

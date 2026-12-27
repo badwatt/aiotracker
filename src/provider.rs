@@ -50,6 +50,8 @@ pub struct Remote {
     cache: Mutex<Option<import::SimklCache>>,
     wetrakr_cache: Mutex<Option<import::WetrakrCache>>,
     wetrakr_cooldown: Mutex<Option<std::time::Instant>>,
+    snapshot: Mutex<Option<(std::time::Instant, Snapshot)>>,
+    refresh_interval: Duration,
     pub(crate) session: Option<oauth::Session>,
 }
 impl Remote {
@@ -80,6 +82,8 @@ impl Remote {
             cache: Mutex::new(None),
             wetrakr_cache: Mutex::new(None),
             wetrakr_cooldown: Mutex::new(None),
+            snapshot: Mutex::new(None),
+            refresh_interval: refresh_interval(),
             session: None,
         })
     }
@@ -92,6 +96,14 @@ impl Remote {
             .lock()
             .await
             .is_some_and(|until| until > std::time::Instant::now())
+    }
+    async fn invalidate_snapshot(&self) {
+        self.snapshot.lock().await.take();
+        if self.cfg.service == Wetrakr
+            && let Some(cache) = self.wetrakr_cache.lock().await.as_mut()
+        {
+            cache.mark_stale();
+        }
     }
     fn request(&self, path: &str, body: Option<&Value>) -> RequestBuilder {
         let url = format!("{}{path}", self.base);
@@ -193,6 +205,21 @@ impl Remote {
         Ok(())
     }
 }
+fn refresh_interval() -> Duration {
+    let configured = std::env::var("PROVIDER_REFRESH_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    #[cfg(test)]
+    let default = 0;
+    #[cfg(not(test))]
+    let default = 7_200;
+    let seconds = configured.unwrap_or(default);
+    if seconds == 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(seconds.clamp(120, 86_400))
+    }
+}
 fn wetrakr_retry_delay(res: &reqwest::Response) -> u64 {
     let parse = |name: &str| {
         res.headers()
@@ -279,7 +306,17 @@ impl Tracker for Remote {
         events
     }
     async fn read(&self) -> Result<Snapshot> {
-        self.load().await
+        if !self.refresh_interval.is_zero()
+            && let Some((at, snapshot)) = self.snapshot.lock().await.as_ref()
+            && at.elapsed() < self.refresh_interval
+        {
+            return Ok(snapshot.clone());
+        }
+        let snapshot = self.load().await?;
+        if !self.refresh_interval.is_zero() {
+            *self.snapshot.lock().await = Some((std::time::Instant::now(), snapshot.clone()));
+        }
+        Ok(snapshot)
     }
     async fn send(&self, kind: &str, e: &Event) -> Result<()> {
         let service = self.cfg.service;
@@ -395,6 +432,8 @@ impl Tracker for Remote {
             ""
         };
         self.write(&format!("{path}{suffix}"), body).await?;
+        // The next pull must query the provider again so the write is reflected.
+        self.invalidate_snapshot().await;
         // Keep Simkl's watermark after writes: /activities signals the resulting delta.
         Ok(())
     }

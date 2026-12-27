@@ -44,7 +44,6 @@ impl WetrakrCache {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn mark_stale(&mut self) {
         self.last_checked = None;
     }
