@@ -121,3 +121,88 @@ async fn disconnect_during_rotation_preserves_the_new_token_and_coalesces_retrie
         "next"
     );
 }
+
+#[tokio::test]
+async fn refresh_failure_marks_connection_health_and_recovery_clears_it() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    {
+        let db = app.db.lock().await;
+        db.execute(
+            "INSERT INTO users(name,access,manifest) VALUES('u','a','key')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO connections(access,service,config,binding) VALUES('a','trakt','{}','binding')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO oauth VALUES('binding',?,'a')",
+            [serde_json::to_string(&Tokens {
+                access: "old".into(),
+                refresh: "r".into(),
+                expires: 0,
+            })
+            .unwrap()],
+        )
+        .unwrap();
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let router = Router::new().route(
+        "/",
+        post(move || {
+            let counter = counter.clone();
+            async move {
+                if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Err(StatusCode::BAD_REQUEST)
+                } else {
+                    Ok(Json(
+                        json!({"access_token":"fresh","refresh_token":"next","expires_in":7200}),
+                    ))
+                }
+            }
+        }),
+    );
+    let mut info = ClientInfo::new(Trakt, "id".into(), "http://localhost".into());
+    info.test_url = Some(endpoint(router).await);
+    let session = Session {
+        info,
+        tokens: Arc::new(Mutex::new(Tokens {
+            access: "old".into(),
+            refresh: "r".into(),
+            expires: 0,
+        })),
+        binding: "binding".into(),
+        app: Arc::downgrade(&app),
+    };
+    let client = Client::new();
+    assert_eq!(
+        session.bearer(&client, None).await.unwrap_err(),
+        StatusCode::UNAUTHORIZED
+    );
+    let state: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT state FROM connection_health WHERE access='a' AND service='trakt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "needs_reauth");
+    assert_eq!(session.bearer(&client, None).await.unwrap(), "fresh");
+    let state: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT state FROM connection_health WHERE access='a' AND service='trakt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "ok");
+}

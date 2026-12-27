@@ -29,6 +29,21 @@ fn invalid_endpoints_are_rejected_and_legacy_settings_round_trip() {
     cfg.email_enabled = false;
     cfg.webhook_enabled = true;
     assert_eq!(cfg.validate(), Err("invalid webhook URL"));
+    let default = NotificationSettings::default();
+    assert!(default.validate().is_ok());
+    assert!(default.accepts("pull") && default.accepts("push") && default.accepts("auth"));
+    assert_eq!(default.min_interval_secs, 300);
+    let mut bad_interval = default;
+    bad_interval.min_interval_secs = 29;
+    assert_eq!(
+        bad_interval.validate(),
+        Err("invalid notification interval")
+    );
+    bad_interval.min_interval_secs = 86401;
+    assert_eq!(
+        bad_interval.validate(),
+        Err("invalid notification interval")
+    );
 }
 
 #[tokio::test]
@@ -48,6 +63,7 @@ async fn failing_channels_are_independent_and_report_no_urls_or_credentials() {
         ntfy_token: "private".into(),
         webhook_enabled: true,
         webhook_url: format!("{base}/hook?secret=private"),
+        ..Default::default()
     };
     let notifier = Notifier::new(None);
     let report = notifier.send(&cfg, "Test", "Message").await;

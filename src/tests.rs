@@ -249,6 +249,220 @@ async fn cleanup_failure_is_not_a_failed_delivery() {
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn sync_status_and_activity_are_recorded_without_private_data() {
+    let (app, _) = setup().await;
+    let key = digest("key");
+    deliver(app.clone(), "event", "played").await.unwrap();
+    {
+        let db = app.db.lock().await;
+        let (kind, push, aio): (String, i64, i64) = db
+            .query_row(
+                "SELECT last_aio_kind,last_push,last_aio_request FROM sync_status WHERE account=?",
+                [&key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "push");
+        assert!(push > 0 && aio > 0);
+        let detail: String = db
+            .query_row(
+                "SELECT detail FROM activity WHERE account=? ORDER BY id DESC LIMIT 1",
+                [&key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(detail.contains("evento enviado") && !detail.contains("tt1"));
+    }
+    let _ = manifest(State(app.clone()), Path("key".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row(
+                "SELECT last_aio_kind FROM sync_status WHERE account=?",
+                [&key],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "manifest"
+    );
+    let read = tokio::time::timeout(
+        Duration::from_secs(20),
+        pull(
+            State(app.clone()),
+            Path("key".into()),
+            Query(Since { since: None }),
+        ),
+    )
+    .await;
+    assert!(matches!(read, Ok(Err(StatusCode::GATEWAY_TIMEOUT))));
+    {
+        let db = app.db.lock().await;
+        let (kind, detail): (String, String) = db
+            .query_row(
+                "SELECT last_error_kind,last_error_detail FROM sync_status WHERE account=?",
+                [&key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "pull");
+        assert_eq!(detail, "stub devolvio HTTP 504");
+    }
+}
+
+#[tokio::test]
+async fn activity_history_is_bounded_and_expires() {
+    let (app, _) = setup().await;
+    let key = digest("key");
+    for i in 0..205 {
+        app.record_activity(&key, "push", &format!("bulk-{i}"))
+            .await;
+    }
+    let db = app.db.lock().await;
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM activity WHERE account=?",
+            [&key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 200);
+    let oldest: String = db
+        .query_row(
+            "SELECT detail FROM activity WHERE account=? ORDER BY id ASC LIMIT 1",
+            [&key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(oldest, "bulk-5");
+    db.execute("INSERT INTO activity(account,kind,detail,created) VALUES(?,'old','expired',unixepoch()-2592001)", [&key])
+        .unwrap();
+    drop(db);
+    app.record_activity(&key, "pull", "fresh").await;
+    let db = app.db.lock().await;
+    let expired: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM activity WHERE detail='expired'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(expired, 0);
+}
+
+async fn notification_stub() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>) {
+    let hits = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let log = hits.clone();
+    let router = axum::Router::new().route(
+        "/topic",
+        axum::routing::post(move |body: String| {
+            let log = log.clone();
+            async move {
+                log.lock().await.push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, hits)
+}
+
+async fn wait_hits(hits: &Arc<tokio::sync::Mutex<Vec<String>>>, count: usize) {
+    for _ in 0..100 {
+        if hits.lock().await.len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "expected at least {count} notification hits, got {}",
+        hits.lock().await.len()
+    );
+}
+
+#[tokio::test]
+async fn connection_health_alerts_once_and_reports_recovery() {
+    let app = App::<Stub>::new(Connection::open_in_memory().unwrap()).unwrap();
+    app.db
+        .lock()
+        .await
+        .execute(
+            "INSERT INTO users(name,access,manifest) VALUES('u','a','key')",
+            [],
+        )
+        .unwrap();
+    let (base, hits) = notification_stub().await;
+    let settings = notify::NotificationSettings {
+        ntfy_url: base,
+        ntfy_topic: "topic".into(),
+        ntfy_enabled: true,
+        ..Default::default()
+    };
+    app.set_alert_settings("key", &settings).await.unwrap();
+    app.set_notifier(Some(Arc::new(notify::Notifier::new(None))));
+    app.mark_token_health("key", "trakt", "needs_reauth", "HTTP 401")
+        .await;
+    wait_hits(&hits, 1).await;
+    assert!(hits.lock().await[0].contains("trakt: HTTP 401"));
+    app.mark_token_health("key", "trakt", "needs_reauth", "HTTP 401")
+        .await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(hits.lock().await.len(), 1);
+    app.mark_token_health("key", "trakt", "ok", "").await;
+    wait_hits(&hits, 2).await;
+    assert!(hits.lock().await[1].contains("vuelve a funcionar"));
+    let state: String = app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT state FROM connection_health WHERE access='a' AND service='trakt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "ok");
+}
+
+#[tokio::test]
+async fn alert_types_and_configurable_interval_filter_notifications() {
+    let (base, hits) = notification_stub().await;
+    let app = App::<Stub>::new(Connection::open_in_memory().unwrap()).unwrap();
+    let settings = notify::NotificationSettings {
+        ntfy_url: base,
+        ntfy_topic: "topic".into(),
+        ntfy_enabled: true,
+        notify_pull: false,
+        notify_push: true,
+        notify_auth: true,
+        min_interval_secs: 30,
+        ..Default::default()
+    };
+    app.set_alert_settings("key", &settings).await.unwrap();
+    app.set_notifier(Some(Arc::new(notify::Notifier::new(None))));
+    let key = digest("key");
+    app.alert_for(&key, "pull", "S", "D").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(hits.lock().await.len(), 0);
+    app.alert_for(&key, "push", "S", "D").await;
+    wait_hits(&hits, 1).await;
+    app.alert_for(&key, "push", "S", "D").await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(hits.lock().await.len(), 1);
+    app.db
+        .lock()
+        .await
+        .execute("UPDATE alerts SET last_sent=unixepoch()-31", [])
+        .unwrap();
+    app.alert_for(&key, "auth", "S", "D").await;
+    wait_hits(&hits, 2).await;
+}
+
 #[test]
 fn failed_schema_migration_rolls_back_instead_of_stranding_oauth_tokens() {
     // A legacy row violates the new NOT NULL constraint. Reopening must still see the original table.

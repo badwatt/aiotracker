@@ -98,4 +98,15 @@ async fn protected_manifest_retry_and_version_gate() {
     assert_eq!(cached["watched"]["movies"][0], "tt1");
     assert_eq!(cached["watchlist"][0]["metaId"], "tt1");
     assert_eq!(cached["items"], data["items"]);
+    let health = http.get(format!("{url}/healthz")).send().await.unwrap();
+    assert_eq!(health.status(), 200);
+    let health: Value = health.json().await.unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["sqlite"], "ok");
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        health["sqlite_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
 }

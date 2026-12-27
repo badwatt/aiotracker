@@ -1,5 +1,6 @@
 mod account;
 mod auth;
+mod totp;
 use super::*;
 use crate::mail;
 use crate::notify::NotificationSettings;
@@ -45,12 +46,21 @@ struct Page {
     email: String,
     manifest: String,
     connected: String,
-    providers: Vec<(String, String, bool, bool, bool)>,
+    providers: Vec<(String, String, bool, bool, bool, String, String)>,
     users: Vec<String>,
     legacy: Vec<String>,
     admin: bool,
     active_key: String,
     pending_email: String,
+    sessions: Vec<(String, String, String, bool)>,
+    activity: Vec<(String, String, String)>,
+    sync_status: Vec<(String, String)>,
+    totp_enabled: bool,
+    totp_pending: bool,
+    totp_secret: String,
+    totp_uri: String,
+    totp_recovery: Vec<String>,
+    diagnostics: Vec<(String, String)>,
     smtp: bool,
     verified: bool,
     notify: NotificationSettings,
@@ -337,6 +347,7 @@ fn routes(web: Arc<Web>) -> Router {
     let mut routes = Router::new()
         .route("/", get(home))
         .route("/login", get(login_page).post(auth::login))
+        .route("/login/totp", get(totp::form).post(totp::verify_login))
         .route("/logout", post(auth::logout))
         .route("/verify", post(auth::verify))
         .route("/forgot", get(forgot_page).post(auth::forgot))
@@ -346,6 +357,9 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/select", post(select_provider))
         .route("/unlink", post(account::unlink))
         .route("/account", post(account::change))
+        .route("/sessions/revoke", post(account::revoke_sessions))
+        .route("/totp", post(totp::manage))
+        .route("/totp/qr", get(totp::qr))
         .route("/icons/{name}", get(provider_icon))
         .route("/sync", post(save_sync))
         .route("/oauth/start", post(start))
@@ -409,11 +423,20 @@ async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
     dashboard(&w, user, "").await
 }
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
+    dashboard_codes(w, user, message, Vec::new()).await
+}
+async fn dashboard_codes(
+    w: &Web,
+    user: auth::User,
+    message: &str,
+    codes: Vec<String>,
+) -> Result<Response> {
     let mut page = w.page("dashboard");
     page.admin = user.email == w.admin;
     page.email = user.email.clone();
     page.verified = user.verified;
     page.message = message.into();
+    page.totp_recovery = codes;
     let db = w.app.db.lock().await;
     let manifest: String = db
         .query_row(
@@ -422,6 +445,7 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             |r| r.get(0),
         )
         .map_err(|_| INTERNAL)?;
+    let key = digest(&manifest);
     page.pending_email = db
         .query_row(
             "SELECT email FROM email_changes WHERE session=? AND expires>unixepoch()",
@@ -431,6 +455,92 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
         .optional()
         .map_err(|_| INTERNAL)?
         .unwrap_or_default();
+    let (last_aio, aio_kind, last_pull, last_push, last_error_at, last_error_detail): (
+        i64,
+        String,
+        i64,
+        i64,
+        i64,
+        String,
+    ) = db
+        .query_row(
+            "SELECT last_aio_request,last_aio_kind,last_pull,last_push,last_error_at,last_error_detail FROM sync_status WHERE account=?",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()
+        .map_err(|_| INTERNAL)?
+        .unwrap_or_default();
+    let mut push_status = |label: &str, value: String| {
+        page.sync_status.push((label.into(), value));
+    };
+    push_status(
+        "Última petición de AIOStreams",
+        if last_aio > 0 {
+            format!(
+                "{} UTC · {}",
+                format_time(last_aio),
+                if aio_kind.is_empty() {
+                    "—"
+                } else {
+                    &aio_kind
+                }
+            )
+        } else {
+            "Sin peticiones".into()
+        },
+    );
+    push_status(
+        "Última lectura correcta",
+        if last_pull > 0 {
+            format!("{} UTC", format_time(last_pull))
+        } else {
+            "Nunca".into()
+        },
+    );
+    push_status(
+        "Último envío correcto",
+        if last_push > 0 {
+            format!("{} UTC", format_time(last_push))
+        } else {
+            "Nunca".into()
+        },
+    );
+    push_status(
+        "Último error",
+        if last_error_at > 0 {
+            format!("{} UTC · {}", format_time(last_error_at), last_error_detail)
+        } else {
+            "Ninguno".into()
+        },
+    );
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT kind,detail,datetime(created,'unixepoch') FROM activity WHERE account=? ORDER BY id DESC LIMIT 30",
+    ) && let Ok(rows) = stmt.query_map([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+        page.activity = rows.filter_map(|r| r.ok()).collect();
+    }
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT s.id,COALESCE(sm.user_agent,''),CASE WHEN sm.last_seen IS NOT NULL THEN datetime(sm.last_seen,'unixepoch') ELSE '' END
+         FROM sessions s LEFT JOIN session_meta sm ON sm.id=s.id WHERE s.access=? AND s.expires>unixepoch()
+         ORDER BY COALESCE(sm.last_seen,s.expires) DESC",
+    ) && let Ok(rows) = stmt.query_map([&user.access], |r| {
+        let id: String = r.get(0)?;
+        let ua: String = r.get(1)?;
+        let seen: String = r.get(2)?;
+        Ok((id, device_label(&ua), seen))
+    }) {
+        for row in rows.flatten() {
+            let current = row.0 == user.session;
+            page.sessions.push((row.0, row.1, row.2, current));
+        }
+    }
+    let (totp_enabled, totp_pending, _totp_secret) = totp::setup_data(&db, &user.access)?;
+    page.totp_enabled = totp_enabled;
+    page.totp_pending = !totp_pending.is_empty() && !totp_enabled;
+    if page.totp_pending {
+        page.totp_secret = totp_pending;
+        page.totp_uri = totp::uri_for(&user.email, &page.totp_secret);
+    }
     let notify_raw: Option<String> = db
         .query_row(
             "SELECT config FROM alerts WHERE account=?",
@@ -476,6 +586,16 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
         ("simkl", "Simkl"),
         ("mdblist", "MDBList"),
     ];
+    let mut health: HashMap<String, String> = HashMap::new();
+    if let Ok(mut stmt) = db.prepare("SELECT service,state FROM connection_health WHERE access=?")
+        && let Ok(rows) = stmt.query_map([&user.access], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+    {
+        for row in rows.flatten() {
+            health.insert(row.0, row.1);
+        }
+    }
     for (key, name) in names {
         let connected = configs.contains_key(key);
         let is_active = active.as_deref() == Some(key) && connected;
@@ -489,12 +609,19 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             page.prog = cfg.features.progress;
             page.rate = cfg.features.ratings;
         }
+        let health_label = match health.get(key).map(String::as_str) {
+            Some("needs_reauth") => "Requiere reconexión".to_string(),
+            Some("error") => "Error temporal".to_string(),
+            _ => String::new(),
+        };
         page.providers.push((
             key.into(),
             name.into(),
             w.clients.contains_key(key),
             is_active,
             connected,
+            health_label,
+            provider_limitations(key).into(),
         ));
     }
     if page.admin {
@@ -512,8 +639,101 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
                 page.legacy.push(name)
             }
         }
+        let sqlite_version: String = db
+            .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+            .map_err(|_| INTERNAL)?;
+        let integrity: String = db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(|_| INTERNAL)?;
+        let pages: i64 = db
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let page_size: i64 = db
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .unwrap_or(0);
+        let count = |table: &str| -> i64 {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        page.diagnostics = vec![
+            ("Versión".into(), env!("CARGO_PKG_VERSION").into()),
+            ("SQLite".into(), sqlite_version),
+            ("Integridad de la base de datos".into(), integrity),
+            (
+                "Tamaño de la base de datos".into(),
+                format!("{} KiB", pages.saturating_mul(page_size) / 1024),
+            ),
+            ("Cuentas".into(), count("users").to_string()),
+            ("Sesiones activas".into(), count("sessions").to_string()),
+            ("Conexiones".into(), count("connections").to_string()),
+            (
+                "Notificaciones configuradas".into(),
+                count("alerts").to_string(),
+            ),
+            ("Eventos de actividad".into(), count("activity").to_string()),
+        ];
     }
+    drop(db);
     page.html()
+}
+
+fn format_time(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|value| value.format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_else(|| "—".into())
+}
+
+fn device_label(ua: &str) -> String {
+    if ua.is_empty() {
+        return "Sesión anterior".into();
+    }
+    let browser = if ua.contains("Edg/") {
+        "Edge"
+    } else if ua.contains("Firefox/") {
+        "Firefox"
+    } else if ua.contains("Chrome/") {
+        "Chrome"
+    } else if ua.contains("Safari/") {
+        "Safari"
+    } else {
+        "Navegador"
+    };
+    let os = if ua.contains("Android") {
+        "Android"
+    } else if ua.contains("iPhone") || ua.contains("iPad") {
+        "iOS"
+    } else if ua.contains("Windows") {
+        "Windows"
+    } else if ua.contains("Mac OS X") {
+        "macOS"
+    } else if ua.contains("Linux") {
+        "Linux"
+    } else {
+        ""
+    };
+    if os.is_empty() {
+        browser.into()
+    } else {
+        format!("{browser} · {os}")
+    }
+}
+
+fn provider_limitations(key: &str) -> &'static str {
+    match key {
+        "trakt" => {
+            "Favoritos, historial, continuar viendo y valoraciones. Los scrobbles por debajo del 1 % se ignoran."
+        }
+        "wetrakr" => {
+            "Favoritos, historial, continuar viendo y valoraciones. Los borrados de historial eliminan la entrada completa."
+        }
+        "simkl" => {
+            "Favoritos, historial y valoraciones de títulos. No se envían retiradas de favoritos ni se desmarca una película vista; gestiónalo en Simkl."
+        }
+        "mdblist" => {
+            "Watchlist personal, historial, continuar viendo y valoraciones 1–10 con medios puntos."
+        }
+        _ => "",
+    }
 }
 #[derive(Deserialize)]
 struct Admin {
@@ -604,6 +824,10 @@ struct NotificationForm {
     ntfy_enabled: Option<String>,
     webhook_url: String,
     webhook_enabled: Option<String>,
+    notify_pull: Option<String>,
+    notify_push: Option<String>,
+    notify_auth: Option<String>,
+    min_interval_secs: String,
 }
 async fn notifications(
     State(w): State<Arc<Web>>,
@@ -652,6 +876,7 @@ async fn notifications(
     } else if ntfy_enabled {
         // A saved bearer token belongs to one server, not to the form.
         existing
+            .as_ref()
             .filter(|s| {
                 reqwest::Url::parse(&s.ntfy_endpoint())
                     .and_then(|old| {
@@ -659,11 +884,30 @@ async fn notifications(
                     })
                     .unwrap_or(false)
             })
-            .map(|s| s.ntfy_token)
+            .map(|s| s.ntfy_token.clone())
             .unwrap_or_default()
     } else {
         String::new()
     };
+    let min_interval_secs = if f.min_interval_secs.trim().is_empty() {
+        existing
+            .as_ref()
+            .map(|s| s.min_interval_secs)
+            .unwrap_or(300)
+    } else {
+        match f.min_interval_secs.trim().parse::<u64>() {
+            Ok(value) => value,
+            Err(_) => {
+                return dashboard(
+                    &w,
+                    user,
+                    "No se guardaron las notificaciones: el intervalo debe ser un número de segundos (30–86400).",
+                )
+                .await;
+            }
+        }
+    };
+    let type_enabled = |value: &Option<String>| value.as_deref().is_none_or(|v| v != "off");
     let settings = NotificationSettings {
         email,
         email_enabled,
@@ -673,6 +917,10 @@ async fn notifications(
         ntfy_enabled,
         webhook_url: f.webhook_url.trim().into(),
         webhook_enabled: enabled(&f.webhook_enabled),
+        notify_pull: type_enabled(&f.notify_pull),
+        notify_push: type_enabled(&f.notify_push),
+        notify_auth: type_enabled(&f.notify_auth),
+        min_interval_secs,
     };
     if let Err(error) = settings.validate() {
         let reason = match error {
@@ -680,6 +928,7 @@ async fn notifications(
             "invalid ntfy URL" => "URL de ntfy no válida",
             "invalid ntfy topic" => "topic de ntfy no válido (solo letras, números, _ y -)",
             "invalid webhook URL" => "URL de webhook no válida",
+            "invalid notification interval" => "el intervalo debe estar entre 30 y 86400 segundos",
             _ => error,
         };
         return dashboard(
@@ -693,8 +942,38 @@ async fn notifications(
         .set_alert_settings(&manifest, &settings)
         .await
         .map_err(|_| INTERNAL)?;
-    if f.action.as_deref() == Some("test") {
-        if !settings.enabled() {
+    let action = f.action.as_deref();
+    if matches!(
+        action,
+        Some("test" | "test_email" | "test_ntfy" | "test_webhook")
+    ) {
+        let target = match action {
+            Some("test_email") => Some("email"),
+            Some("test_ntfy") => Some("ntfy"),
+            Some("test_webhook") => Some("webhook"),
+            _ => None,
+        };
+        let mut test_settings = settings.clone();
+        if let Some(channel) = target {
+            let active = match channel {
+                "email" => settings.email_enabled,
+                "ntfy" => settings.ntfy_enabled,
+                _ => settings.webhook_enabled,
+            };
+            if !active {
+                return dashboard(
+                    &w,
+                    user,
+                    &format!(
+                        "Notificaciones guardadas. Activa el canal {channel} antes de probarlo."
+                    ),
+                )
+                .await;
+            }
+            test_settings.email_enabled = channel == "email";
+            test_settings.ntfy_enabled = channel == "ntfy";
+            test_settings.webhook_enabled = channel == "webhook";
+        } else if !settings.enabled() {
             return dashboard(
                 &w,
                 user,
@@ -712,7 +991,7 @@ async fn notifications(
         };
         let report = notifier
             .send(
-                &settings,
+                &test_settings,
                 "AIOTracker: notificacion de prueba",
                 "Notificacion de prueba de AIOTracker. Los avisos de error llegaran a este canal.",
             )

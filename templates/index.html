@@ -110,6 +110,39 @@ summary::-webkit-details-marker{display:none}
 code{display:block;position:relative;background:#111b15;padding:16px;margin-top:12px;border-radius:10px;user-select:all;color:var(--l)}
 .icon.trakt,.icon.wetrakr,.icon.simkl,.icon.mdblist{color:inherit;background:#1a261f}
 .icon.simkl{background:#e7efe8}
+.status-block{padding-bottom:0}
+.status-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin-top:0}
+.status-grid>div{background:#19251d;border:1px solid #2d3d32;border-radius:12px;padding:13px 15px;min-width:0}
+.status-grid small{margin:0 0 5px;font-size:12px}
+.status-grid strong{display:block;font-size:13px;font-weight:600;line-height:1.4}
+.activity{margin-top:0;border-top:1px solid #28352d;padding-top:24px}
+.activity h2{font-size:20px;margin-bottom:14px}
+.activity-list{display:grid;gap:0;margin:0;padding:0;list-style:none;border:1px solid #2d3d32;border-radius:12px;overflow:hidden}
+.activity-list li{display:grid;grid-template-columns:90px 84px 1fr;gap:12px;align-items:baseline;padding:10px 14px;border-bottom:1px solid #28352d;font-size:13px}
+.activity-list li:last-child{border:0}
+.activity-list .kind{color:var(--l);font-weight:650;text-transform:uppercase;font-size:11px;letter-spacing:.06em}
+.activity-list time,.activity-list .when{color:#9eafa2;font-size:12px;white-space:nowrap}
+.provider-meta{margin-top:16px;font-size:13px;color:#acbbb1}
+.provider-meta summary{color:#c7d4c8}
+.provider-meta ul{margin:10px 0 0;padding-left:18px;line-height:1.55}
+.provider-meta li{margin:6px 0}
+.totp-qr{display:block;background:#fff;padding:8px;border-radius:12px;margin:12px 0;width:180px;height:180px}
+.totp-secret{display:inline-block;padding:8px 10px;margin:4px 0 8px;font-size:14px;letter-spacing:.06em}
+.recovery-codes{border:1px solid #6b532b;background:#2c2417;border-radius:14px;padding:16px 18px;margin-bottom:24px}
+.recovery-codes h2{font-size:18px;margin-bottom:8px;color:#ffe3b4}
+.recovery-codes ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;margin:12px 0 0;list-style:none}
+.recovery-codes li{font:650 14px ui-monospace,monospace;letter-spacing:.05em;background:#111b15;padding:8px 10px;border-radius:8px;color:var(--l)}
+.session-list{border:1px solid #2d3d32;border-radius:12px;overflow:hidden}
+.session-list .row{border:0;border-bottom:1px solid #28352d;padding:10px 14px;min-height:56px}
+.session-list .row:last-child{border:0}
+.session-list .row button{padding:8px 14px}
+.session-list .row small{margin-top:2px}
+.admin-diag{margin-top:28px}
+.diag{display:grid;gap:8px;margin:14px 0 0}
+.diag>div{display:flex;justify-content:space-between;gap:16px;border-bottom:1px solid #28352d;padding-bottom:8px;font-size:13px}
+.diag dt{color:#a6b5ac}
+.diag dd{margin:0;text-align:right;font-weight:600}
+@media(max-width:760px){.status-grid{grid-template-columns:1fr 1fr}.activity-list li{grid-template-columns:78px 1fr;gap:4px 10px}.activity-list .when{grid-column:1/-1}.activity-list .detail{grid-column:1/-1}.status-block{padding-bottom:0}}
 .row{padding:8px 0}
 .title,.actions,.end{flex-wrap:wrap}
 .end{justify-content:flex-end}
@@ -230,6 +263,13 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <button>Iniciar sesión</button><a href="/forgot">¿Has olvidado la contraseña?</a>
 </form>
 {% if registration %}<p class="foot">¿No tienes cuenta? <a href="/register">Crear cuenta</a></p>{% endif %}
+{% else if view == "totp" %}
+<h1>Verificación en dos pasos</h1>
+<p>Introduce el código de 6 dígitos de tu aplicación de autenticación o un código de recuperación.</p>
+<form class="stack" method="post" action="/login/totp">
+<label>Código de verificación<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32" autofocus></label>
+<button>Verificar</button></form>
+<a class="foot" href="/login">Volver al inicio de sesión</a>
 {% else if view == "register" %}
 <h1>Crear cuenta</h1>
 {% if smtp %}<p>Te enviaremos un enlace para verificar tu correo y crear tu contraseña.</p>
@@ -277,14 +317,16 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p>Elige un servicio para obtener tu URL de AIOStreams.</p>
 {% endif %}
 </div>
+<div class="content status-block"><div class="status-grid">{% for (label,value) in sync_status %}<div><small>{{ label }}</small><strong>{{ value }}</strong></div>{% endfor %}</div></div>
 <div class="content grid">
 <section class="services">
 <h2>Mis trackers</h2>
-{% for (key, name, enabled, active, linked) in providers %}
+{% for (key, name, enabled, active, linked, health, limitations) in providers %}
 <div class="row">
 <img class="icon {{ key }}" src="/icons/{{ key }}.png" alt="" width="38" height="38">
 <div>{{ name }}
 {% if active %}<small class="tag">En uso</small>{% else if linked %}<small>Conectado</small>{% endif %}
+{% if !health.is_empty() %}<small class="warn">{{ health }}</small>{% endif %}
 </div>
 <div class="end">
 {% if linked %}
@@ -304,6 +346,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 </div></div>
 {% endfor %}
 <p class="note">Solo el tracker activo se sincroniza con AIOStreams.</p>
+<details class="provider-meta"><summary>Capacidades y límites</summary><ul>{% for (key, name, enabled, active, linked, health, limitations) in providers %}<li><strong>{{ name }}</strong> {{ limitations }}</li>{% endfor %}</ul></details>
 </section>
 <form method="post" action="/oauth/start" id="connect">
 <div class="title"><h2>Sincronización</h2>
@@ -340,11 +383,21 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p class="note" id="sync-note" data-active="{{ connected }}" role="status">{% if !active_key.is_empty() %}Los cambios se aplican solo a {{ connected }}.{% else %}Estas opciones se aplicarán al conectar tu tracker.{% endif %}</p>
 </form>
 </div>
+<div class="content activity">
+<h2>Actividad reciente</h2>
+{% if activity.is_empty() %}<p class="note">Todavía no hay actividad registrada.</p>{% else %}
+<ul class="activity-list">{% for (kind, detail, when) in activity %}<li><span class="kind">{{ kind }}</span><span class="when">{{ when }} UTC</span><span class="detail">{{ detail }}</span></li>{% endfor %}</ul>{% endif %}
+</div>
 </section>
 <section class="panel" id="avisos" tabindex="-1">
 <h1>Notificaciones</h1>
-<p>Recibe avisos si falla la sincronización. Como máximo, uno cada 5 minutos.</p>
+<p>Recibe avisos si falla la sincronización o una conexión OAuth. Configura qué tipos de aviso quieres y cada cuánto como mínimo.</p>
 <form class="stack" method="post" action="/notifications#avisos">
+<fieldset>
+<div class="row"><div>Errores de lectura<small>Avisos cuando falla la lectura del historial</small></div><select data-switch name="notify_pull" aria-label="Avisos de lectura"><option value="on"{% if notify.notify_pull %} selected{% endif %}>Sí</option><option value="off"{% if !notify.notify_pull %} selected{% endif %}>No</option></select></div>
+<div class="row"><div>Errores de envío<small>Avisos cuando falla el envío de un evento</small></div><select data-switch name="notify_push" aria-label="Avisos de envío"><option value="on"{% if notify.notify_push %} selected{% endif %}>Sí</option><option value="off"{% if !notify.notify_push %} selected{% endif %}>No</option></select></div>
+<div class="row"><div>Problemas de conexión<small>Avisos cuando una cuenta necesita reconectarse o se recupera</small></div><select data-switch name="notify_auth" aria-label="Avisos de conexión"><option value="on"{% if notify.notify_auth %} selected{% endif %}>Sí</option><option value="off"{% if !notify.notify_auth %} selected{% endif %}>No</option></select></div>
+</fieldset>
 <fieldset>
 {% if smtp %}
 <div class="row">Email
@@ -353,7 +406,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <option value="off"{% if !notify.email_enabled %} selected{% endif %}>No</option>
 </select>
 </div>
-<div class="fields"><label>Correo para avisos<input name="email" type="email" value="{{ notify.email }}" maxlength="254"></label></div>
+<div class="fields"><label>Correo para avisos<input name="email" type="email" value="{{ notify.email }}" maxlength="254"></label><button class="secondary" name="action" value="test_email">Probar solo email</button></div>
 {% else %}<strong>Email</strong><small>El administrador debe configurar SMTP para activar el correo.</small>{% endif %}
 </fieldset>
 <fieldset>
@@ -369,6 +422,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <small>Si la URL ya incluye el topic, deja este campo vacío. Sin servidor se usa ntfy.sh.</small>
 <label>Token de ntfy (opcional)<input name="ntfy_token" type="password" autocomplete="off" maxlength="512"></label>
 {% if !notify.ntfy_token.is_empty() %}<small>Ya hay un token guardado. Deja el campo vacío para conservarlo.</small>{% endif %}
+<button class="secondary" name="action" value="test_ntfy">Probar solo ntfy</button>
 </div></fieldset>
 <fieldset>
 <div class="row">Webhook JSON
@@ -377,15 +431,17 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <option value="off"{% if !notify.webhook_enabled %} selected{% endif %}>No</option>
 </select>
 </div>
-<div class="fields"><label>URL del webhook<input name="webhook_url" type="url" value="{{ notify.webhook_url }}" placeholder="https://…" maxlength="2048"></label></div>
+<div class="fields"><label>URL del webhook<input name="webhook_url" type="url" value="{{ notify.webhook_url }}" placeholder="https://…" maxlength="2048"></label><button class="secondary" name="action" value="test_webhook">Probar solo webhook</button></div>
 </fieldset>
+<label>Intervalo mínimo entre avisos (segundos)<input name="min_interval_secs" type="number" min="30" max="86400" step="30" value="{{ notify.min_interval_secs }}" required></label>
 <div class="actions"><button name="action" value="save">Guardar notificaciones</button>
 <button class="secondary" name="action" value="test">Guardar y enviar prueba</button></div>
-<small>La prueba se envía a todos los canales activos.</small>
+<small>La prueba completa se envía a todos los canales activos. Los botones de cada canal prueban solo ese canal.</small>
 </form></section>
 <section class="panel" id="cuenta" tabindex="-1">
 <h1>Mi cuenta</h1>
 <p>{{ email }}{% if verified %} · Email verificado{% else %} · Email no verificado{% endif %}</p>
+{% if !totp_recovery.is_empty() %}<div class="recovery-codes"><h2>Guarda estos códigos de recuperación</h2><p>Sirven para entrar si pierdes tu aplicación de autenticación. Cada código se puede usar una sola vez. No se mostrarán de nuevo.</p><ul>{% for code in totp_recovery %}<li>{{ code }}</li>{% endfor %}</ul></div>{% endif %}
 <div class="account-card"><h2>Contraseña</h2><p>Usa al menos 15 caracteres. Al cambiarla se cerrarán todas tus sesiones.</p>
 <form class="stack" method="post" action="/account"><input type="hidden" name="action" value="password">
 <label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
@@ -403,6 +459,32 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p class="admin-note">Pendiente de confirmar: <strong>{{ pending_email }}</strong>. Escribe el código recibido en ese correo.</p>
 <label>Código de confirmación<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32"></label>
 <button>Confirmar nuevo correo</button></form>{% endif %}{% endif %}</div>
+<div class="account-card"><h2>Autenticación en dos pasos</h2>
+{% if totp_pending %}
+<p>Escanea este código QR con tu aplicación de autenticación (Google Authenticator, Aegis, 1Password…) o introduce la clave manualmente. Después confirma con el código de 6 dígitos.</p>
+<img class="totp-qr" src="/totp/qr" alt="Código QR para configurar TOTP" width="180" height="180">
+<p>Clave manual: <code class="totp-secret">{{ totp_secret }}</code></p>
+<form class="stack" method="post" action="/totp"><input type="hidden" name="action" value="confirm">
+<label>Código de 6 dígitos<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="6"></label>
+<button>Confirmar y activar</button></form>
+{% else if totp_enabled %}
+<p>TOTP está activado para tu cuenta. Al iniciar sesión se pedirá un código de tu aplicación o un código de recuperación.</p>
+<form class="stack" method="post" action="/totp"><input type="hidden" name="action" value="disable">
+<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<label>Código actual o de recuperación<input name="code" autocomplete="one-time-code" required maxlength="32"></label>
+<button>Desactivar TOTP</button></form>
+<form class="stack" method="post" action="/totp"><input type="hidden" name="action" value="recovery">
+<label>Contraseña actual para regenerar códigos<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<button class="secondary">Regenerar códigos de recuperación</button></form>
+{% else %}
+<p>Protege tu cuenta con una aplicación de autenticación. También se generarán códigos de recuperación de un solo uso.</p>
+<form class="stack" method="post" action="/totp"><input type="hidden" name="action" value="setup">
+<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<button>Activar autenticación en dos pasos</button></form>
+{% endif %}</div>
+<div class="account-card"><h2>Sesiones activas</h2><p>Estos son los navegadores con sesión iniciada. Puedes cerrar cualquier otra sesión sin cambiar tu contraseña.</p>
+<div class="session-list">{% for (id, label, seen, current) in sessions %}<div class="row"><div>{{ label }}{% if current %} <small class="tag">Esta sesión</small>{% endif %}<small>{% if !seen.is_empty() %}{{ seen }} UTC{% else %}Sin actividad reciente{% endif %}</small></div>{% if !current %}<form method="post" action="/sessions/revoke"><input type="hidden" name="target" value="{{ id }}"><button class="secondary">Cerrar</button></form>{% endif %}</div>{% endfor %}</div>
+{% if sessions.len() > 1 %}<form method="post" action="/sessions/revoke"><input type="hidden" name="target" value="others"><button class="secondary">Cerrar las demás sesiones</button></form>{% endif %}</div>
 {% if !admin %}<details class="danger-zone"><summary>Eliminar mi cuenta</summary>
 <p>Se borrarán tu cuenta, tus trackers vinculados, tus credenciales OAuth, tu URL privada de AIOStreams y tus notificaciones. El historial de Trakt, WeTrakr, Simkl o MDBList no se modifica. Esta acción no se puede deshacer.</p>
 <form class="stack" method="post" action="/account"><input type="hidden" name="action" value="delete">
@@ -419,7 +501,9 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <button>Enviar invitación</button></form>
 <div class="people">
 {% for account in users %}<div class="row">{{ account }}<details><summary class="danger">Eliminar</summary><form method="post" action="/admin#usuarios"><input type="hidden" name="email" value="{{ account }}"><button class="danger" name="action" value="revoke">Eliminar cuenta y revocar URL</button></form></details></div>{% endfor %}
-</div></section>
+</div>
+<details class="admin-diag"><summary>Diagnóstico del servidor</summary><dl class="diag">{% for (label,value) in diagnostics %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl></details>
+</section>
 {% endif %}
 {% endif %}
 </main>

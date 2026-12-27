@@ -23,7 +23,7 @@ fn valid_topic(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationSettings {
     pub email: String,
@@ -34,8 +34,39 @@ pub struct NotificationSettings {
     pub ntfy_enabled: bool,
     pub webhook_url: String,
     pub webhook_enabled: bool,
+    pub notify_pull: bool,
+    pub notify_push: bool,
+    pub notify_auth: bool,
+    pub min_interval_secs: u64,
+}
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            email: String::new(),
+            email_enabled: false,
+            ntfy_url: String::new(),
+            ntfy_topic: String::new(),
+            ntfy_token: String::new(),
+            ntfy_enabled: false,
+            webhook_url: String::new(),
+            webhook_enabled: false,
+            notify_pull: true,
+            notify_push: true,
+            notify_auth: true,
+            min_interval_secs: 300,
+        }
+    }
 }
 impl NotificationSettings {
+    pub fn accepts(&self, kind: &str) -> bool {
+        match kind {
+            "pull" => self.notify_pull,
+            "push" => self.notify_push,
+            "auth" => self.notify_auth,
+            _ => true,
+        }
+    }
+
     pub fn ntfy_endpoint(&self) -> String {
         if self.ntfy_topic.is_empty() {
             return self.ntfy_url.clone();
@@ -64,6 +95,9 @@ impl NotificationSettings {
         }
         if self.webhook_enabled && !valid_endpoint(&self.webhook_url) {
             return Err("invalid webhook URL");
+        }
+        if !(30..=86400).contains(&self.min_interval_secs) {
+            return Err("invalid notification interval");
         }
         Ok(())
     }
@@ -111,10 +145,20 @@ impl Notifier {
             if !settings.ntfy_enabled {
                 return None;
             }
+            let title: String = subject
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_graphic() || c == ' ' {
+                        c
+                    } else {
+                        '?'
+                    }
+                })
+                .collect();
             let mut request = self
                 .http
                 .post(settings.ntfy_endpoint())
-                .header("Title", subject)
+                .header("Title", title)
                 .header("Priority", "high")
                 .header("Tags", "warning")
                 .body(detail.to_owned());

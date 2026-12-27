@@ -187,6 +187,13 @@ impl<T: Tracker> App<T> {
             CREATE TABLE IF NOT EXISTS connections(access TEXT NOT NULL, service TEXT NOT NULL, config TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, PRIMARY KEY(access,service));
             CREATE TABLE IF NOT EXISTS active_trackers(access TEXT PRIMARY KEY, service TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS alerts(account TEXT PRIMARY KEY, config TEXT NOT NULL, last_sent INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS sync_status(account TEXT PRIMARY KEY, last_aio_request INTEGER NOT NULL DEFAULT 0, last_aio_kind TEXT NOT NULL DEFAULT '', last_pull INTEGER NOT NULL DEFAULT 0, last_push INTEGER NOT NULL DEFAULT 0, last_error_at INTEGER NOT NULL DEFAULT 0, last_error_kind TEXT NOT NULL DEFAULT '', last_error_detail TEXT NOT NULL DEFAULT '', tracker TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS connection_health(access TEXT NOT NULL, service TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(access,service));
+            CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()));
+            CREATE INDEX IF NOT EXISTS activity_account ON activity(account, created DESC);
+            CREATE TRIGGER IF NOT EXISTS remove_connection_health AFTER DELETE ON users BEGIN
+              DELETE FROM connection_health WHERE access=old.access;
+            END;
             CREATE TRIGGER IF NOT EXISTS remove_connections AFTER DELETE ON users BEGIN
               DELETE FROM oauth WHERE owner=old.access;
               DELETE FROM connections WHERE access=old.access;
@@ -255,31 +262,56 @@ impl<T: Tracker> App<T> {
         Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
     }
     pub async fn alert(&self, account_key: &str, subject: &str, detail: &str) {
+        self.alert_for(account_key, "push", subject, detail).await;
+    }
+    pub async fn alert_for(&self, account_key: &str, kind: &str, subject: &str, detail: &str) {
+        self.dispatch_alert(account_key, kind, subject, detail, false)
+            .await;
+    }
+    async fn dispatch_alert(
+        &self,
+        account_key: &str,
+        kind: &str,
+        subject: &str,
+        detail: &str,
+        force: bool,
+    ) {
         let Some(notifier) = self.notifier() else {
             return;
         };
         let settings = {
             let db = self.db.lock().await;
-            let Ok(raw) = db.query_row(
-                "SELECT config FROM alerts WHERE account=? AND (last_sent<=unixepoch()-300 OR last_sent>unixepoch())",
-                [account_key],
-                |r| r.get::<_, String>(0),
-            ) else { return };
+            let raw = match db
+                .query_row(
+                    "SELECT config FROM alerts WHERE account=?",
+                    [account_key],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            {
+                Ok(Some(raw)) => raw,
+                _ => return,
+            };
             let Ok(settings) = serde_json::from_str::<notify::NotificationSettings>(&raw) else {
                 return;
             };
-            if !settings.enabled() || settings.validate().is_err() {
+            if !settings.enabled() || !settings.accepts(kind) || settings.validate().is_err() {
                 return;
             }
-            // Atomically claim this window only for the configuration we validated.
-            if !matches!(
+            let interval = i64::try_from(settings.min_interval_secs).unwrap_or(300);
+            let claimed = if force {
+                db.execute(
+                    "UPDATE alerts SET last_sent=unixepoch() WHERE account=? AND config=?",
+                    params![account_key, raw],
+                )
+            } else {
                 db.execute(
                     "UPDATE alerts SET last_sent=unixepoch() WHERE account=? AND config=?
-                 AND (last_sent<=unixepoch()-300 OR last_sent>unixepoch())",
-                    params![account_key, raw],
-                ),
-                Ok(1)
-            ) {
+                     AND (last_sent<=unixepoch()-? OR last_sent>unixepoch())",
+                    params![account_key, raw, interval],
+                )
+            };
+            if !matches!(claimed, Ok(1)) {
                 return;
             }
             settings
@@ -294,8 +326,168 @@ impl<T: Tracker> App<T> {
             }
         });
     }
+    pub async fn record_aio(&self, token: &str, kind: &str, tracker: &str) {
+        let key = digest(token);
+        let db = self.db.lock().await;
+        let _ = db.execute(
+            "INSERT INTO sync_status(account,last_aio_request,last_aio_kind,tracker) VALUES(?,unixepoch(),?,?)
+             ON CONFLICT(account) DO UPDATE SET last_aio_request=unixepoch(),last_aio_kind=excluded.last_aio_kind,tracker=excluded.tracker",
+            params![key, kind, tracker],
+        );
+    }
+    pub async fn record_sync_success(&self, token: &str, kind: &str, tracker: &str, detail: &str) {
+        let key = digest(token);
+        {
+            let db = self.db.lock().await;
+            let sql = match kind {
+                "pull" => {
+                    "INSERT INTO sync_status(account,last_pull,tracker) VALUES(?,unixepoch(),?) ON CONFLICT(account) DO UPDATE SET last_pull=unixepoch(),tracker=excluded.tracker"
+                }
+                _ => {
+                    "INSERT INTO sync_status(account,last_push,tracker) VALUES(?,unixepoch(),?) ON CONFLICT(account) DO UPDATE SET last_push=unixepoch(),tracker=excluded.tracker"
+                }
+            };
+            let _ = db.execute(sql, params![key, tracker]);
+        }
+        self.record_activity(&key, kind, detail).await;
+    }
+    pub async fn record_sync_error(&self, token: &str, kind: &str, tracker: &str, detail: &str) {
+        let key = digest(token);
+        {
+            let db = self.db.lock().await;
+            let _ = db.execute(
+                "INSERT INTO sync_status(account,last_error_at,last_error_kind,last_error_detail,tracker) VALUES(?,unixepoch(),?,?,?)
+                 ON CONFLICT(account) DO UPDATE SET last_error_at=unixepoch(),last_error_kind=excluded.last_error_kind,last_error_detail=excluded.last_error_detail,tracker=excluded.tracker",
+                params![key, kind, detail, tracker],
+            );
+        }
+        self.record_activity(&key, kind, detail).await;
+    }
+    pub async fn record_activity(&self, account_key: &str, kind: &str, detail: &str) {
+        let db = self.db.lock().await;
+        let _ = db.execute(
+            "INSERT INTO activity(account,kind,detail) VALUES(?,?,?)",
+            params![account_key, kind, detail],
+        );
+        let _ = db.execute("DELETE FROM activity WHERE created<unixepoch()-2592000", []);
+        let _ = db.execute(
+            "DELETE FROM activity WHERE account=?1 AND id NOT IN (SELECT id FROM activity WHERE account=?1 ORDER BY id DESC LIMIT 200)",
+            [account_key],
+        );
+    }
+    pub async fn mark_binding_health(&self, binding: &str, state: &str, error: &str) {
+        let target: Option<(String, String, String)> = {
+            let db = self.db.lock().await;
+            db.query_row(
+                "SELECT c.access,c.service,u.manifest FROM connections c JOIN users u ON u.access=c.access WHERE c.binding=?",
+                [binding],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .unwrap_or(None)
+        };
+        if let Some((access, service, manifest)) = target {
+            self.set_health(&access, &service, &digest(&manifest), state, error)
+                .await;
+        }
+    }
+    pub async fn mark_token_health(&self, token: &str, service: &str, state: &str, error: &str) {
+        let access: Option<String> = {
+            let db = self.db.lock().await;
+            db.query_row("SELECT access FROM users WHERE manifest=?", [token], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap_or(None)
+        };
+        if let Some(access) = access {
+            self.set_health(&access, service, &digest(token), state, error)
+                .await;
+        }
+    }
+    async fn set_health(
+        &self,
+        access: &str,
+        service: &str,
+        account_key: &str,
+        state: &str,
+        error: &str,
+    ) {
+        let transition = {
+            let db = self.db.lock().await;
+            let previous: Option<String> = db
+                .query_row(
+                    "SELECT state FROM connection_health WHERE access=? AND service=?",
+                    params![access, service],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            let _ = db.execute(
+                "INSERT INTO connection_health(access,service,state,error,updated_at) VALUES(?,?,?,?,unixepoch())
+                 ON CONFLICT(access,service) DO UPDATE SET state=excluded.state,error=excluded.error,updated_at=excluded.updated_at",
+                params![access, service, state, error],
+            );
+            if state == "ok" {
+                previous.filter(|value| value != "ok").map(|_| true)
+            } else if previous.as_deref().is_none_or(|value| value == "ok") {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let Some(recovered) = transition else {
+            return;
+        };
+        if recovered {
+            let detail = format!("{service} vuelve a funcionar correctamente.");
+            self.record_activity(account_key, "auth", &detail).await;
+            self.dispatch_alert(
+                account_key,
+                "auth",
+                &format!("AIOTracker: conexion con {service} restaurada"),
+                &detail,
+                true,
+            )
+            .await;
+        } else {
+            let detail = format!("{service}: {error}");
+            self.record_activity(account_key, "auth", &detail).await;
+            self.alert_for(
+                account_key,
+                "auth",
+                &format!("AIOTracker: conexion con {service} requiere atencion"),
+                &detail,
+            )
+            .await;
+        }
+    }
+    pub async fn health(&self) -> (StatusCode, Json<Value>) {
+        let db = self.db.lock().await;
+        let check: Result<String> = db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(|_| INTERNAL);
+        let ok = matches!(&check, Ok(value) if value == "ok");
+        let sqlite = db
+            .query_row("SELECT sqlite_version()", [], |r| r.get::<_, String>(0))
+            .unwrap_or_default();
+        (
+            if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            },
+            Json(json!({
+                "status": if ok { "ok" } else { "error" },
+                "version": env!("CARGO_PKG_VERSION"),
+                "sqlite": if ok { "ok" } else { "error" },
+                "sqlite_version": sqlite
+            })),
+        )
+    }
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
+            .route("/healthz", get(healthz::<T>))
             .route("/{token}/manifest.json", get(manifest::<T>))
             .route("/{token}/watch_state/pull.json", get(pull::<T>))
             .route("/{token}/watch_state/push/{kind}/{file}", post(push::<T>))
@@ -312,12 +504,17 @@ impl<T: Tracker> App<T> {
             .with_state(self)
     }
 }
+async fn healthz<T: Tracker>(State(app): State<Arc<App<T>>>) -> (StatusCode, Json<Value>) {
+    app.health().await
+}
 async fn manifest<T: Tracker>(
     State(app): State<Arc<App<T>>>,
     Path(token): Path<String>,
 ) -> Result<Json<Value>> {
     let account = app.account(&token).await?;
     let f = account.tracker.features();
+    app.record_aio(&token, "manifest", account.tracker.name())
+        .await;
     Ok(Json(json!({
         "id":format!("org.aiotracker.{}",account.tracker.name()),
         "name":"AIOTracker", "version":env!("CARGO_PKG_VERSION"),
@@ -340,6 +537,7 @@ async fn pull<T: Tracker>(
 ) -> Result<Json<PullResponse>> {
     let account = app.account(&token).await?;
     let t = &account.tracker;
+    app.record_aio(&token, "pull", t.name()).await;
     // Leave time for serialization before AIOStreams' 20s pull deadline.
     let read = tokio::time::timeout(Duration::from_secs(18), t.read())
         .await
@@ -347,16 +545,38 @@ async fn pull<T: Tracker>(
     let snapshot = match read {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            app.alert(
+            let detail = format!("{} devolvio HTTP {}", t.name(), error.as_u16());
+            app.record_sync_error(&token, "pull", t.name(), &detail)
+                .await;
+            if matches!(error, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                app.mark_token_health(
+                    &token,
+                    t.name(),
+                    "needs_reauth",
+                    &format!("HTTP {}", error.as_u16()),
+                )
+                .await;
+            }
+            app.alert_for(
                 &digest(&token),
+                "pull",
                 "AIOTracker: error leyendo el historial",
-                &format!("{} devolvio HTTP {}", t.name(), error.as_u16()),
+                &detail,
             )
             .await;
             return Err(error);
         }
     };
-    Ok(Json(snapshot.response(t.name(), q.since.as_deref())?))
+    let response = snapshot.response(t.name(), q.since.as_deref())?;
+    app.record_sync_success(
+        &token,
+        "pull",
+        t.name(),
+        &format!("{}: lectura correcta", t.name()),
+    )
+    .await;
+    app.mark_token_health(&token, t.name(), "ok", "").await;
+    Ok(Json(response))
 }
 async fn push<T: Tracker>(
     State(app): State<Arc<App<T>>>,
@@ -365,6 +585,7 @@ async fn push<T: Tracker>(
 ) -> Result<StatusCode> {
     let account = app.account(&token).await?;
     let tracker = &account.tracker;
+    app.record_aio(&token, "push", tracker.name()).await;
     let f = tracker.features();
     if !matches!(kind.as_str(), "movie" | "series")
         || e.id.is_empty()
@@ -387,6 +608,7 @@ async fn push<T: Tracker>(
         }
     }
     let key = digest(&token);
+    let token_key = token.clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(13);
     let guard = tokio::time::timeout_at(deadline, account.write_lock.clone().lock_owned())
         .await
@@ -419,7 +641,18 @@ async fn push<T: Tracker>(
                 status.as_u16()
             );
             eprintln!("watch_state push {detail}");
-            app.alert(&key, "AIOTracker: error enviando evento", &detail)
+            app.record_sync_error(&token_key, "push", tracker.name(), &detail)
+                .await;
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                app.mark_token_health(
+                    &token_key,
+                    tracker.name(),
+                    "needs_reauth",
+                    &format!("HTTP {}", status.as_u16()),
+                )
+                .await;
+            }
+            app.alert_for(&key, "push", "AIOTracker: error enviando evento", &detail)
                 .await;
             return Err(status);
         }
@@ -437,6 +670,16 @@ async fn push<T: Tracker>(
         {
             eprintln!("delivery receipt cleanup failed");
         }
+        drop(db);
+        app.record_sync_success(
+            &token_key,
+            "push",
+            tracker.name(),
+            &format!("{}: evento enviado ({})", tracker.name(), e.event),
+        )
+        .await;
+        app.mark_token_health(&token_key, tracker.name(), "ok", "")
+            .await;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

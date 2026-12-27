@@ -261,10 +261,23 @@ impl Session {
         let http = http.clone();
         let binding = self.binding.clone();
         tokio::spawn(async move {
-            let next = info
-                .exchange(&http, Grant::Refresh(&tokens.refresh))
-                .await
-                .map_err(|error| error.status)?;
+            let next = match info.exchange(&http, Grant::Refresh(&tokens.refresh)).await {
+                Ok(next) => next,
+                Err(error) => {
+                    let state = if error.status == StatusCode::UNAUTHORIZED {
+                        "needs_reauth"
+                    } else {
+                        "error"
+                    };
+                    app.mark_binding_health(
+                        &binding,
+                        state,
+                        &format!("HTTP {}", error.status.as_u16()),
+                    )
+                    .await;
+                    return Err(error.status);
+                }
+            };
             let encoded = serde_json::to_string(&next).map_err(|_| INTERNAL)?;
             let changed = app
                 .db
@@ -279,6 +292,7 @@ impl Session {
                 return Err(StatusCode::UNAUTHORIZED);
             }
             *tokens = next;
+            app.mark_binding_health(&binding, "ok", "").await;
             Ok(tokens.access.clone())
         })
         .await

@@ -1,4 +1,5 @@
 use super::*;
+mod features;
 use crate::provider::Service::*;
 use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -2360,6 +2361,51 @@ async fn notification_settings_and_error_alerts() {
         webhook_hits.lock().await.clear();
         messages.lock().await.clear();
     }
+    for action in ["test_email", "test_ntfy", "test_webhook"] {
+        let mut specific = form.clone();
+        specific.push(("action", action.to_string()));
+        let response = http
+            .post(format!("{site}/notifications"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(&specific)
+            .send()
+            .await
+            .unwrap();
+        let body = response.text().await.unwrap();
+        assert!(body.contains("Prueba enviada por"), "{action}: {body}");
+        for _ in 0..100 {
+            let hit = match action {
+                "test_email" => !messages.lock().await.is_empty(),
+                "test_ntfy" => !ntfy_hits.lock().await.is_empty(),
+                _ => !webhook_hits.lock().await.is_empty(),
+            };
+            if hit {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        match action {
+            "test_email" => {
+                assert!(!messages.lock().await.is_empty(), "email test");
+                assert!(ntfy_hits.lock().await.is_empty(), "ntfy leaked");
+                assert!(webhook_hits.lock().await.is_empty(), "webhook leaked");
+                messages.lock().await.clear();
+            }
+            "test_ntfy" => {
+                assert!(!ntfy_hits.lock().await.is_empty(), "ntfy test");
+                assert!(messages.lock().await.is_empty(), "email leaked");
+                assert!(webhook_hits.lock().await.is_empty(), "webhook leaked");
+                ntfy_hits.lock().await.clear();
+            }
+            _ => {
+                assert!(!webhook_hits.lock().await.is_empty(), "webhook test");
+                assert!(messages.lock().await.is_empty(), "email leaked");
+                assert!(ntfy_hits.lock().await.is_empty(), "ntfy leaked");
+                webhook_hits.lock().await.clear();
+            }
+        }
+    }
 
     let upstream =
         listen(Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })).await;
@@ -2417,4 +2463,24 @@ async fn notification_settings_and_error_alerts() {
             .any(|body| decode_qp(body).contains("trakt devolvio HTTP 502")),
         "expected email alert, got {mails:?}"
     );
+    drop(mails);
+    let mut typed = form.clone();
+    typed.extend([
+        ("notify_pull", "off".to_string()),
+        ("notify_push", "on".to_string()),
+        ("notify_auth", "off".to_string()),
+        ("min_interval_secs", "60".to_string()),
+    ]);
+    let response = http
+        .post(format!("{site}/notifications"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&typed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let saved = app.alert_settings(&manifest).await.unwrap().unwrap();
+    assert!(!saved.notify_pull && saved.notify_push && !saved.notify_auth);
+    assert_eq!(saved.min_interval_secs, 60);
 }

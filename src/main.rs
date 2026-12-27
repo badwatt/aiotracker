@@ -71,6 +71,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut ntfy_url = setting("NTFY_URL").trim().to_string();
         let ntfy_topic = setting("NTFY_TOPIC").trim().to_string();
         let notify_webhook = setting("NOTIFY_WEBHOOK").trim().to_string();
+        let interval = match setting("NOTIFY_MIN_INTERVAL_SECS").trim() {
+            "" => 300,
+            value => value
+                .parse::<u64>()
+                .map_err(|_| "NOTIFY_MIN_INTERVAL_SECS must be a number")?,
+        };
+        let notify_pull = flag("NOTIFY_PULL", true)?;
+        let notify_push = flag("NOTIFY_PUSH", true)?;
+        let notify_auth = flag("NOTIFY_AUTH", true)?;
         if !ntfy_topic.is_empty() && ntfy_url.is_empty() {
             ntfy_url = "https://ntfy.sh".into();
         }
@@ -91,6 +100,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ntfy_enabled: !ntfy_url.is_empty() || !ntfy_topic.is_empty(),
                 webhook_url: notify_webhook.clone(),
                 webhook_enabled: !notify_webhook.is_empty(),
+                notify_pull,
+                notify_push,
+                notify_auth,
+                min_interval_secs: interval,
             };
             settings.validate().map_err(|e| e.to_string())?;
             app.set_alert_settings(&token, &settings).await?;

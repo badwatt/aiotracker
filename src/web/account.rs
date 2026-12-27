@@ -95,8 +95,15 @@ pub(super) async fn change(
                 params![hash, user.access],
             )
             .map_err(|_| INTERNAL)?;
+            tx.execute("DELETE FROM totp_challenges WHERE access=?", [&user.access])
+                .map_err(|_| INTERNAL)?;
             tx.execute("DELETE FROM links WHERE email=?", [&user.email])
                 .map_err(|_| INTERNAL)?;
+            tx.execute(
+                "DELETE FROM session_meta WHERE id IN (SELECT id FROM sessions WHERE access=?)",
+                [&user.access],
+            )
+            .map_err(|_| INTERNAL)?;
             tx.execute("DELETE FROM sessions WHERE access=?", [&user.access])
                 .map_err(|_| INTERNAL)?;
             tx.commit().map_err(|_| INTERNAL)?;
@@ -196,6 +203,11 @@ async fn update_email(
     )
     .map_err(|_| INTERNAL)?;
     tx.execute(
+        "DELETE FROM session_meta WHERE id IN (SELECT id FROM sessions WHERE access=? AND id<>?)",
+        params![user.access, user.session],
+    )
+    .map_err(|_| INTERNAL)?;
+    tx.execute(
         "DELETE FROM sessions WHERE access=? AND id<>?",
         params![user.access, user.session],
     )
@@ -261,6 +273,11 @@ pub(super) async fn remove(w: &Web, actor: &auth::User, email: &str) -> Result<(
         let tx = db.transaction().map_err(|_| INTERNAL)?;
         check_session(&tx, actor)?;
         tx.execute(
+            "DELETE FROM session_meta WHERE id IN (SELECT id FROM sessions WHERE access=?)",
+            [&access],
+        )
+        .map_err(|_| INTERNAL)?;
+        tx.execute(
             "DELETE FROM email_changes WHERE session IN (SELECT id FROM sessions WHERE access=?)",
             [&access],
         )
@@ -273,6 +290,16 @@ pub(super) async fn remove(w: &Web, actor: &auth::User, email: &str) -> Result<(
         tx.execute("DELETE FROM alerts WHERE account=?", [&key])
             .map_err(|_| INTERNAL)?;
         tx.execute("DELETE FROM delivered WHERE account=?", [&key])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM sync_status WHERE account=?", [&key])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM activity WHERE account=?", [&key])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM connection_health WHERE access=?", [&access])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM totp WHERE access=?", [&access])
+            .map_err(|_| INTERNAL)?;
+        tx.execute("DELETE FROM totp_challenges WHERE access=?", [&access])
             .map_err(|_| INTERNAL)?;
         for id in [
             format!("login:{email}"),
@@ -293,6 +320,57 @@ pub(super) async fn remove(w: &Web, actor: &auth::User, email: &str) -> Result<(
 
 async fn clear_pending(w: &Web, access: &str) {
     w.pending.lock().await.retain(|_, p| p.access != access);
+}
+
+#[derive(Deserialize)]
+pub(super) struct SessionRevoke {
+    target: String,
+}
+
+pub(super) async fn revoke_sessions(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    Form(f): Form<SessionRevoke>,
+) -> Result<Response> {
+    let user = w.user(&h).await?;
+    let closed = {
+        let db = w.app.db.lock().await;
+        if f.target == "others" {
+            db.execute(
+                "DELETE FROM session_meta WHERE id IN (SELECT id FROM sessions WHERE access=? AND id<>?)",
+                params![user.access, user.session],
+            )
+            .map_err(|_| INTERNAL)?;
+            db.execute(
+                "DELETE FROM sessions WHERE access=? AND id<>?",
+                params![user.access, user.session],
+            )
+            .map_err(|_| INTERNAL)?
+        } else {
+            db.execute(
+                "DELETE FROM session_meta WHERE id IN (SELECT id FROM sessions WHERE access=? AND id=? AND id<>?)",
+                params![user.access, f.target, user.session],
+            )
+            .map_err(|_| INTERNAL)?;
+            db.execute(
+                "DELETE FROM sessions WHERE access=? AND id=? AND id<>?",
+                params![user.access, f.target, user.session],
+            )
+            .map_err(|_| INTERNAL)?
+        }
+    };
+    let message = if f.target == "others" {
+        if closed > 0 {
+            "Se han cerrado las demás sesiones."
+        } else {
+            "No había otras sesiones activas."
+        }
+    } else if closed > 0 {
+        "Sesión cerrada."
+    } else {
+        "No se puede cerrar esa sesión. Usa Cerrar sesión para la sesión actual."
+    };
+    dashboard(&w, user, message).await
 }
 
 #[derive(Deserialize)]

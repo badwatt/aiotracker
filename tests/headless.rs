@@ -68,6 +68,12 @@ fn invalid_configuration_fails_before_listening() {
             "invalid webhook URL",
         ),
         ("NOTIFY_EMAIL", "test@example.org", "requires SMTP_HOST"),
+        (
+            "NOTIFY_MIN_INTERVAL_SECS",
+            "abc",
+            "NOTIFY_MIN_INTERVAL_SECS",
+        ),
+        ("NOTIFY_PULL", "sometimes", "NOTIFY_PULL"),
     ] {
         let out = command().env(name, value).output().unwrap();
         assert!(!out.status.success());
@@ -95,7 +101,9 @@ async fn oauth_smtp_and_notification_configuration_survive_restart_and_disable()
                 .env("SMTP_USERNAME", "test")
                 .env("SMTP_PASSWORD", "test")
                 .env("NOTIFY_EMAIL", "test@example.org")
-                .env("NTFY_TOPIC", "topic"),
+                .env("NTFY_TOPIC", "topic")
+                .env("NOTIFY_MIN_INTERVAL_SECS", "60")
+                .env("NOTIFY_PULL", "false"),
         );
         let res = reqwest::get(format!("{base}/{KEY}/manifest.json"))
             .await
@@ -110,6 +118,9 @@ async fn oauth_smtp_and_notification_configuration_survive_restart_and_disable()
             serde_json::from_str::<Value>(&raw).unwrap()["ntfy_url"],
             "https://ntfy.sh"
         );
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stored["min_interval_secs"], 60);
+        assert_eq!(stored["notify_pull"], false);
     }
     let (child, base) = start(
         cmd.env_remove("NOTIFY_EMAIL")
@@ -153,6 +164,9 @@ async fn web_mode_starts_without_headless_settings() {
             .status(),
         200
     );
+    let health = reqwest::get(format!("{base}/healthz")).await.unwrap();
+    assert_eq!(health.status(), 200);
+    assert_eq!(health.json::<Value>().await.unwrap()["sqlite"], "ok");
     stop(child);
 }
 
@@ -178,6 +192,10 @@ async fn only_addon_routes_exist() {
         "users",
         "oauth/start",
         "oauth/callback/trakt",
+        "login/totp",
+        "totp",
+        "sessions/revoke",
+        "unlink",
     ] {
         let url = format!("{base}/{route}");
         for req in [client.get(&url), client.post(&url)] {

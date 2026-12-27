@@ -78,6 +78,16 @@ pub(super) async fn init(
         CREATE TRIGGER IF NOT EXISTS remove_email_changes AFTER DELETE ON sessions BEGIN
           DELETE FROM email_changes WHERE session=old.id;
         END;
+        CREATE TABLE IF NOT EXISTS session_meta(id TEXT PRIMARY KEY,created INTEGER NOT NULL DEFAULT(unixepoch()),last_seen INTEGER NOT NULL DEFAULT(unixepoch()),user_agent TEXT NOT NULL DEFAULT '');
+        CREATE TRIGGER IF NOT EXISTS remove_session_meta AFTER DELETE ON sessions BEGIN
+          DELETE FROM session_meta WHERE id=old.id;
+        END;
+        CREATE TABLE IF NOT EXISTS totp(access TEXT PRIMARY KEY,secret TEXT NOT NULL DEFAULT '',pending_secret TEXT,enabled INTEGER NOT NULL DEFAULT 0,recovery TEXT NOT NULL DEFAULT '[]',last_step INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS totp_challenges(token TEXT PRIMARY KEY,access TEXT NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,pw TEXT NOT NULL DEFAULT '');
+        CREATE TRIGGER IF NOT EXISTS remove_totp AFTER DELETE ON users BEGIN
+          DELETE FROM totp WHERE access=old.access;
+          DELETE FROM totp_challenges WHERE access=old.access;
+        END;
         CREATE TRIGGER IF NOT EXISTS remove_login AFTER DELETE ON users BEGIN
           DELETE FROM sessions WHERE access=old.access;
           DELETE FROM links WHERE email=(SELECT email FROM logins WHERE access=old.access);
@@ -130,11 +140,8 @@ pub(super) struct User {
 impl Web {
     pub async fn user(&self, h: &HeaderMap) -> Result<User> {
         let session = self.cookie_id(h).ok_or(StatusCode::UNAUTHORIZED)?;
-        let user = self
-            .app
-            .db
-            .lock()
-            .await
+        let db = self.app.db.lock().await;
+        let user = db
             .query_row(
                 "SELECT access,email,verified FROM sessions JOIN logins USING(access) WHERE id=? AND expires>unixepoch()",
                 [&session],
@@ -150,26 +157,35 @@ impl Web {
             .optional()
             .map_err(|_| INTERNAL)?
             .ok_or(StatusCode::UNAUTHORIZED)?;
+        let _ = db.execute(
+            "UPDATE session_meta SET last_seen=unixepoch() WHERE id=? AND last_seen<unixepoch()-60",
+            [&session],
+        );
         Ok(user)
     }
 
+    pub(super) fn cookie_named(&self, name: &str, token: &str, secure: bool, age: u64) -> String {
+        let secure = if secure { "; Secure" } else { "" };
+        format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
+    }
     fn cookie(&self, token: &str, secure: bool) -> String {
         let age = if token.is_empty() { 0 } else { 604800 };
-        let secure = if secure { "; Secure" } else { "" };
-        format!("aio_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
+        self.cookie_named("aio_session", token, secure, age)
     }
-
-    pub fn cookie_id(&self, h: &HeaderMap) -> Option<String> {
+    pub(super) fn cookie_value(h: &HeaderMap, name: &str) -> Option<String> {
         let raw = h
             .get(header::COOKIE)?
             .to_str()
             .ok()?
             .split(';')
-            .find_map(|part| part.trim().strip_prefix("aio_session="))?;
-        if raw.is_empty() || raw.len() > 128 {
+            .find_map(|part| part.trim().strip_prefix(&format!("{name}=")))?;
+        if raw.is_empty() || raw.len() > 512 {
             return None;
         }
-        Some(digest(raw))
+        Some(raw.to_owned())
+    }
+    pub fn cookie_id(&self, h: &HeaderMap) -> Option<String> {
+        Self::cookie_value(h, "aio_session").map(|raw| digest(&raw))
     }
 
     pub(super) async fn limit(&self, id: &str, max: i64, seconds: i64) -> Result<()> {
@@ -234,11 +250,82 @@ pub(super) async fn login(
         return w.notice("login", "El correo o la contraseña no son correctos.");
     }
     let (access, hash) = saved.ok_or(crate::INTERNAL)?;
+    let totp_enabled: bool = {
+        let db = w.app.db.lock().await;
+        db.execute("DELETE FROM totp_challenges WHERE expires<=unixepoch()", [])
+            .map_err(|_| INTERNAL)?;
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM totp WHERE access=? AND enabled=1 AND secret<>'')",
+            [&access],
+            |r| r.get(0),
+        )
+        .map_err(|_| INTERNAL)?
+    };
+    if totp_enabled {
+        let challenge = random()?;
+        let db = w.app.db.lock().await;
+        db.execute(
+            "INSERT INTO totp_challenges(token,access,expires,attempts,pw) VALUES(?,?,unixepoch()+300,0,?)",
+            params![digest(&challenge), access, hash],
+        )
+        .map_err(|_| INTERNAL)?;
+        drop(db);
+        let mut response = Page {
+            view: "totp",
+            message:
+                "Introduce el código de tu aplicación de autenticación o un código de recuperación."
+                    .into(),
+            ..w.page("totp")
+        }
+        .html()?;
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            header::HeaderValue::from_str(&w.cookie_named(
+                "aio_totp",
+                &challenge,
+                request_secure(&h, &w.base),
+                300,
+            ))
+            .map_err(|_| INTERNAL)?,
+        );
+        return Ok(response);
+    }
+    let token = create_session(&w, &access, &email, &hash, &h).await?;
+    Ok((
+        [(
+            header::SET_COOKIE,
+            w.cookie(&token, request_secure(&h, &w.base)),
+        )],
+        Redirect::to("/"),
+    )
+        .into_response())
+}
+
+pub(super) async fn create_session(
+    w: &Web,
+    access: &str,
+    email: &str,
+    hash: &str,
+    h: &HeaderMap,
+) -> Result<String> {
     let token = random()?;
+    let ua: String = h
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
     let db = w.app.db.lock().await;
     db.execute(
         "DELETE FROM sessions WHERE id=? OR expires<=unixepoch()",
-        [w.cookie_id(&h)],
+        [w.cookie_id(h)],
+    )
+    .map_err(|_| INTERNAL)?;
+    db.execute(
+        "DELETE FROM session_meta WHERE id NOT IN (SELECT id FROM sessions)",
+        [],
     )
     .map_err(|_| INTERNAL)?;
     let inserted = db
@@ -251,28 +338,25 @@ pub(super) async fn login(
         return Err(StatusCode::UNAUTHORIZED);
     }
     db.execute(
+        "INSERT OR REPLACE INTO session_meta(id,created,last_seen,user_agent) VALUES(?,unixepoch(),unixepoch(),?)",
+        params![digest(&token), ua],
+    )
+    .map_err(|_| INTERNAL)?;
+    db.execute(
         "DELETE FROM attempts WHERE id=?",
         [digest(&format!("login:{email}"))],
     )
     .map_err(|_| INTERNAL)?;
     drop(db);
-    Ok((
-        [(
-            header::SET_COOKIE,
-            w.cookie(&token, request_secure(&h, &w.base)),
-        )],
-        Redirect::to("/"),
-    )
-        .into_response())
+    Ok(token)
 }
 
 pub(super) async fn logout(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
     if let Some(id) = w.cookie_id(&h) {
-        w.app
-            .db
-            .lock()
-            .await
-            .execute("DELETE FROM sessions WHERE id=?", [id])
+        let db = w.app.db.lock().await;
+        db.execute("DELETE FROM sessions WHERE id=?", [&id])
+            .map_err(|_| INTERNAL)?;
+        db.execute("DELETE FROM session_meta WHERE id=?", [id])
             .map_err(|_| INTERNAL)?;
     }
     Ok((
