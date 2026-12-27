@@ -27,6 +27,7 @@ async fn stub(service: Service, features: Features, router: Router) -> Remote {
 async fn movie_history_and_resume_points_preserve_timestamps_and_skip_unplayed_episodes() {
     let router=Router::new().fallback(get(|uri:Uri| async move {
         Json(match uri.path(){
+            "/sync/last_activities"=>json!({"all":"v1"}),
             "/sync/watched/movies"=>json!([{"movie":{"ids":{"imdb":"tt1"}},"watched_at":100}]),
             "/sync/watched/shows"=>json!([{"show":{"ids":{"imdb":"tt2"}},"seasons":[
                 {"number":0},{"number":1,"episodes":[{"number":1,"plays":0},{"number":2,"watched":false},{"number":3,"watched_at":120}]}]}]),
@@ -166,30 +167,39 @@ async fn wetrakr_nothing_to_remove_is_idempotent_but_real_errors_fail() {
 
 #[tokio::test]
 async fn provider_snapshot_cache_reuses_data_and_invalidates_after_write() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counter = reads.clone();
-    let router = Router::new().fallback(any(move |method: axum::http::Method, _uri: Uri| {
-        let counter = counter.clone();
+    let activity_reads = Arc::new(AtomicUsize::new(0));
+    let list_reads = Arc::new(AtomicUsize::new(0));
+    let activity = activity_reads.clone();
+    let lists = list_reads.clone();
+    let router = Router::new().fallback(any(move |method: axum::http::Method, uri: Uri| {
+        let activity = activity.clone();
+        let lists = lists.clone();
         async move {
             if method == axum::http::Method::GET {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Json(json!({"movies":[{"ids":{"imdb":"tt1"}}],"shows":[]})).into_response()
+                if uri.path() == "/sync/last_activities" {
+                    activity.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"watchlisted_at":"v1"})).into_response()
+                } else {
+                    lists.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"movies":[{"ids":{"imdb":"tt1"}}],"shows":[]})).into_response()
+                }
             } else {
                 Json(json!({"added":{"movies":1}})).into_response()
             }
         }
     }));
-    let mut remote = stub(Mdblist, WATCHLIST, router).await;
-    remote.refresh_interval = Duration::from_secs(300);
+    let remote = stub(Mdblist, WATCHLIST, router).await;
     let first = remote.read().await.unwrap();
     assert_eq!(first.watchlist.unwrap()[0]["metaId"], "tt1");
-    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(list_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(activity_reads.load(Ordering::SeqCst), 1);
     remote.read().await.unwrap();
     assert_eq!(
-        reads.load(Ordering::SeqCst),
+        list_reads.load(Ordering::SeqCst),
         1,
-        "cached snapshot should be reused"
+        "unchanged activities should reuse the cached snapshot"
     );
+    assert_eq!(activity_reads.load(Ordering::SeqCst), 2);
     let event: Event = serde_json::from_value(json!({
         "id":"cache-write","event":"watchlisted","at":123,"metaId":"tt1","ids":{"imdb":"tt1"}
     }))
@@ -197,10 +207,11 @@ async fn provider_snapshot_cache_reuses_data_and_invalidates_after_write() {
     remote.send("movie", &event).await.unwrap();
     remote.read().await.unwrap();
     assert_eq!(
-        reads.load(Ordering::SeqCst),
+        list_reads.load(Ordering::SeqCst),
         2,
         "write should invalidate the snapshot"
     );
+    assert_eq!(activity_reads.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -254,17 +265,11 @@ async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429
     }
     calls.lock().await.clear();
     remote.read().await.unwrap();
-    assert!(
-        calls.lock().await.is_empty(),
-        "cache should avoid duplicate calls"
+    assert_eq!(
+        *calls.lock().await,
+        vec!["/sync/last_activities".to_string()],
+        "unchanged activities should reuse the cached snapshot"
     );
-    remote
-        .wetrakr_cache
-        .lock()
-        .await
-        .as_mut()
-        .unwrap()
-        .mark_stale();
     phase.store(1, Ordering::SeqCst);
     calls.lock().await.clear();
     remote.read().await.unwrap();
@@ -274,13 +279,6 @@ async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429
         assert!(logged.contains(&"/sync/last_activities".to_string()));
     }
     phase.store(2, Ordering::SeqCst);
-    remote
-        .wetrakr_cache
-        .lock()
-        .await
-        .as_mut()
-        .unwrap()
-        .mark_stale();
     calls.lock().await.clear();
     let cached = remote.read().await.unwrap();
     assert_eq!(cached.watchlist.unwrap()[0]["metaId"], "tt1");
@@ -301,9 +299,13 @@ async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429
 async fn cursor_cycles_stop_before_repeating_a_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let router = Router::new().fallback(get(move || {
-        let n = counter.fetch_add(1, Ordering::Relaxed);
+    let router = Router::new().fallback(get(move |uri: Uri| {
+        let counter = counter.clone();
         async move {
+            if uri.path() == "/sync/last_activities" {
+                return Ok(Json(json!({"all":"v1"})));
+            }
+            let n = counter.fetch_add(1, Ordering::Relaxed);
             if n > 3 {
                 return Err(StatusCode::TOO_MANY_REQUESTS);
             }
@@ -319,7 +321,8 @@ async fn cursor_cycles_stop_before_repeating_a_page() {
 
 #[tokio::test]
 async fn pagination_preserves_cursor_encoding_and_missing_ids_do_not_drop_valid_rows() {
-    let router=Router::new().fallback(get(|Query(q):Query<HashMap<String,String>>|async move {
+    let router=Router::new().fallback(get(|uri:Uri,Query(q):Query<HashMap<String,String>>|async move {
+        if uri.path()=="/sync/last_activities" { return Json(json!({"all":"v1"})); }
         assert_eq!(q["limit"],"1000");
         if let Some(cursor)=q.get("cursor") {
             assert_eq!(cursor,"a+b&c=");
@@ -362,6 +365,7 @@ async fn inconsistent_page_counts_never_publish_partial_history() {
 #[tokio::test]
 async fn numbered_pages_and_nested_season_ratings_are_merged() {
     let router=Router::new().fallback(get(|uri:Uri,Query(q):Query<HashMap<String,String>>|async move {
+        if uri.path()=="/sync/last_activities" { return ([("x-pagination-page-count","1")],Json(json!({"all":"v1"}))); }
         let page=&q["page"];
         let rows=if uri.path().ends_with("/seasons"){
             json!([{"season":{"number":page.parse::<u32>().unwrap(),"show":{"ids":{"imdb":"tt123"}}},"rating_precise":7.5,"rated_at":123}])

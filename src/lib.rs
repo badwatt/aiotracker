@@ -485,6 +485,12 @@ impl<T: Tracker> App<T> {
             })),
         )
     }
+    pub async fn refresh(&self, token: &str) -> Result<Snapshot> {
+        let account = self.account(token).await?;
+        tokio::time::timeout(Duration::from_secs(16), account.tracker.read())
+            .await
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))
+    }
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/healthz", get(healthz::<T>))

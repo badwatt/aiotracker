@@ -3,8 +3,19 @@ mod simkl;
 #[cfg(test)]
 mod simkl_test;
 mod wetrakr;
-pub(super) use simkl::SimklCache;
-pub(super) use wetrakr::WetrakrCache;
+pub(crate) use simkl::SimklCache;
+pub(crate) use wetrakr::WetrakrCache;
+
+#[derive(Clone)]
+pub(crate) struct ActivityCache {
+    activities: Value,
+    snapshot: Snapshot,
+}
+impl ActivityCache {
+    pub(crate) fn invalidate(&mut self) {
+        self.activities = Value::Null;
+    }
+}
 
 fn timestamp(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
@@ -312,11 +323,57 @@ impl Remote {
         Err(UP)
     }
     pub(super) async fn load(&self) -> Result<Snapshot> {
+        match self.cfg.service {
+            Wetrakr => self.load_wetrakr().await,
+            Trakt | Mdblist => self.load_with_activities().await,
+            Simkl => self.load_full().await,
+        }
+    }
+    async fn load_with_activities(&self) -> Result<Snapshot> {
+        let svc = self.cfg.service;
+        let old = if svc == Trakt {
+            self.trakt_cache.lock().await.clone()
+        } else {
+            self.mdblist_cache.lock().await.clone()
+        };
+        let response = match self
+            .execute(self.request("/sync/last_activities", None))
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if error == StatusCode::TOO_MANY_REQUESTS
+                    && let Some(cache) = old
+                {
+                    return Ok(cache.snapshot);
+                }
+                return Err(error);
+            }
+        };
+        let activities: Value = response.json().await.map_err(|_| UP)?;
+        if !activities.is_object() {
+            return Err(UP);
+        }
+        if let Some(cache) = &old
+            && cache.activities == activities
+        {
+            return Ok(cache.snapshot.clone());
+        }
+        let snapshot = self.load_full().await?;
+        let cache = ActivityCache {
+            activities,
+            snapshot: snapshot.clone(),
+        };
+        if svc == Trakt {
+            *self.trakt_cache.lock().await = Some(cache);
+        } else {
+            *self.mdblist_cache.lock().await = Some(cache);
+        }
+        Ok(snapshot)
+    }
+    async fn load_full(&self) -> Result<Snapshot> {
         let f = self.features();
         let svc = self.cfg.service;
-        if svc == Wetrakr {
-            return self.load_wetrakr().await;
-        }
         let mut out = Snapshot {
             watched: f.history.then(|| json!({"movies":[],"episodes":[]})),
             watchlist: f.favourites.then(Vec::new),

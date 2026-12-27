@@ -57,6 +57,7 @@ struct Page {
     passkeys: Vec<(i64, String, String, String)>,
     sessions: Vec<(String, String, String, bool)>,
     activity: Vec<(String, String, String, String, bool)>,
+    last_activity: String,
     sync_status: Vec<(String, String)>,
     totp_enabled: bool,
     totp_pending: bool,
@@ -361,6 +362,7 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/unlink", post(account::unlink))
         .route("/account", post(account::change))
         .route("/sessions/revoke", post(account::revoke_sessions))
+        .route("/sync-now", post(sync_now))
         .route("/totp", post(totp::manage))
         .route("/totp/qr", get(totp::qr))
         .route("/passkeys/register/start", post(passkeys::register_start))
@@ -399,7 +401,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self' 'sha256-DKFvRLX4IWh5f0YqiB4u4o21y73qtUUyOHQ4StH4Ivc='; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self' 'sha256-UfI6cOfuxSREYejbCggaeQZMCFM4/g7Pp/pnD9nrsg4='; connect-src 'self'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
@@ -587,11 +589,15 @@ async fn dashboard_page(
             "pull" => "Lectura",
             "push" => "Envío",
             "auth" => "Conexión",
+            "sync" => "Sincronización",
             _ => "Actividad",
         };
         Ok((kind, label.to_string(), detail, when, failed))
     }) {
         page.activity = rows.filter_map(|row| row.ok()).collect();
+    }
+    if let Some(first) = page.activity.first() {
+        page.last_activity = format!("{} · {} · {} UTC", first.1, first.2, first.3);
     }
     if let Ok(mut stmt) = db.prepare(
         "SELECT s.id,COALESCE(sm.user_agent,''),CASE WHEN sm.last_seen IS NOT NULL THEN datetime(sm.last_seen,'unixepoch') ELSE '' END
@@ -893,6 +899,156 @@ async fn manage(State(w): State<Arc<Web>>, h: HeaderMap, Form(f): Form<Admin>) -
     };
     dashboard(&w, user, message).await
 }
+#[derive(Clone)]
+struct AioStreamsConfig {
+    base: String,
+    username: String,
+    password: String,
+}
+
+fn aiostreams_config() -> Option<AioStreamsConfig> {
+    let base = std::env::var("AIOSTREAMS_URL")
+        .ok()?
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if base.is_empty() {
+        return None;
+    }
+    if let (Ok(username), Ok(password)) = (
+        std::env::var("AIOSTREAMS_USERNAME"),
+        std::env::var("AIOSTREAMS_PASSWORD"),
+    ) && !username.trim().is_empty()
+        && !password.is_empty()
+    {
+        return Some(AioStreamsConfig {
+            base,
+            username: username.trim().to_string(),
+            password,
+        });
+    }
+    let auth = std::env::var("AIOSTREAMS_AUTH").ok()?;
+    let first = auth.split(',').next()?.trim();
+    let (username, password) = first.split_once(':')?;
+    if username.is_empty() || password.is_empty() {
+        return None;
+    }
+    Some(AioStreamsConfig {
+        base,
+        username: username.to_string(),
+        password: password.to_string(),
+    })
+}
+
+async fn run_aiostreams_sync(
+    http: &reqwest::Client,
+    config: &AioStreamsConfig,
+) -> std::result::Result<(), String> {
+    let login = http
+        .post(format!("{}/api/v1/auth/login", config.base))
+        .json(&json!({"username": config.username, "password": config.password}))
+        .send()
+        .await
+        .map_err(|_| "sin conexión con AIOStreams".to_string())?;
+    if !login.status().is_success() {
+        return Err(format!(
+            "AIOStreams rechazó el acceso (HTTP {})",
+            login.status().as_u16()
+        ));
+    }
+    let cookies: Vec<String> = login
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split(';').next())
+        .map(str::to_owned)
+        .collect();
+    if cookies.is_empty() {
+        return Err("AIOStreams no devolvió sesión".into());
+    }
+    let cookie = cookies.join("; ");
+    for task in ["playback-handoff-delivery", "watch-state-pull"] {
+        let response = http
+            .post(format!("{}/api/v1/dashboard/tasks/{task}/run", config.base))
+            .header("Cookie", &cookie)
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|_| "sin conexión con AIOStreams".to_string())?;
+        if response.status() == StatusCode::CONFLICT {
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "tarea {task} devolvió HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
+    let user = w.user(&h).await?;
+    let manifest: String = w
+        .app
+        .db
+        .lock()
+        .await
+        .query_row(
+            "SELECT manifest FROM users WHERE access=?",
+            [&user.access],
+            |r| r.get(0),
+        )
+        .map_err(|_| INTERNAL)?;
+    let provider = w.app.refresh(&manifest).await;
+    match &provider {
+        Ok(_) => {
+            w.app
+                .record_sync_success(
+                    &manifest,
+                    "pull",
+                    "manual",
+                    "Sincronización manual: proveedor actualizado",
+                )
+                .await;
+        }
+        Err(error) => {
+            w.app
+                .record_sync_error(
+                    &manifest,
+                    "sync",
+                    "manual",
+                    &format!("Sincronización manual: HTTP {}", error.as_u16()),
+                )
+                .await;
+        }
+    }
+    let sync_message = match aiostreams_config() {
+        None => "AIOStreams no está configurado en el servidor (AIOSTREAMS_URL y AIOSTREAMS_AUTH)."
+            .to_string(),
+        Some(config) => match tokio::time::timeout(
+            Duration::from_secs(25),
+            run_aiostreams_sync(&w.http, &config),
+        )
+        .await
+        {
+            Ok(Ok(())) => "AIOStreams ha iniciado la sincronización.".to_string(),
+            Ok(Err(error)) => format!("No se pudo sincronizar AIOStreams: {error}."),
+            Err(_) => "AIOStreams tardó demasiado en responder.".to_string(),
+        },
+    };
+    let message = match provider {
+        Ok(_) => format!("Proveedor actualizado. {sync_message}"),
+        Err(error) => format!(
+            "No se pudo actualizar el proveedor (HTTP {}). {sync_message}",
+            error.as_u16()
+        ),
+    };
+    dashboard_section(&w, user, &message, "inicio").await
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct NotificationForm {

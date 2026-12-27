@@ -1050,6 +1050,10 @@ async fn headless_retries_once_on_401_and_persists_rotation() {
                 }),
             )
             .route(
+                "/sync/last_activities",
+                get(|| async { Json(json!({"all":"v1"})) }),
+            )
+            .route(
                 "/sync/playback",
                 get(move |headers: HeaderMap| {
                     let count = count.clone();

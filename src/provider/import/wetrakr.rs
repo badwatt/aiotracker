@@ -1,7 +1,4 @@
 use super::*;
-use std::time::{Duration, Instant};
-
-const MIN_REFRESH: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Default)]
 pub(crate) struct WetrakrCache {
@@ -11,7 +8,6 @@ pub(crate) struct WetrakrCache {
     history_items: Option<Vec<Value>>,
     watchlist: Option<Vec<Value>>,
     ratings: Option<Vec<Value>>,
-    last_checked: Option<Instant>,
 }
 impl WetrakrCache {
     fn build(&self, f: Features) -> Option<Snapshot> {
@@ -45,7 +41,7 @@ impl WetrakrCache {
     }
 
     pub(crate) fn mark_stale(&mut self) {
-        self.last_checked = None;
+        self.signatures = [None, None, None, None];
     }
 }
 
@@ -150,20 +146,12 @@ impl Remote {
     pub(super) async fn load_wetrakr(&self) -> Result<Snapshot> {
         let features = self.features();
         let old = self.wetrakr_cache.lock().await.clone();
-        if let Some(cache) = &old {
-            if self.wetrakr_rate_limited().await
-                && let Some(snapshot) = cache.build(features)
-            {
-                eprintln!("provider wetrakr serving cached snapshot during rate limit");
-                return Ok(snapshot);
-            }
-            if cache
-                .last_checked
-                .is_some_and(|at| at.elapsed() < MIN_REFRESH)
-                && let Some(snapshot) = cache.build(features)
-            {
-                return Ok(snapshot);
-            }
+        if let Some(cache) = &old
+            && self.wetrakr_rate_limited().await
+            && let Some(snapshot) = cache.build(features)
+        {
+            eprintln!("provider wetrakr serving cached snapshot during rate limit");
+            return Ok(snapshot);
         }
         let fallback = |error: StatusCode| {
             old.as_ref()
@@ -219,7 +207,6 @@ impl Remote {
         if let Err(error) = result {
             return fallback(error);
         }
-        next.last_checked = Some(Instant::now());
         let snapshot = next.build(features).ok_or(UP)?;
         *self.wetrakr_cache.lock().await = Some(next);
         Ok(snapshot)

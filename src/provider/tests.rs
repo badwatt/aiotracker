@@ -271,13 +271,13 @@ async fn providers_round_trip_and_fail_closed() {
         }
         fail.store(true, Ordering::SeqCst);
         let failed = remote.read().await;
-        if service == Wetrakr {
+        if service == Simkl {
+            assert!(matches!(failed, Err(StatusCode::TOO_MANY_REQUESTS)));
+        } else {
             assert!(
                 failed.is_ok(),
-                "Wetrakr should serve its cached snapshot on 429"
+                "cached providers should serve their snapshot on 429"
             );
-        } else {
-            assert!(matches!(failed, Err(StatusCode::TOO_MANY_REQUESTS)));
         }
         server.abort();
     }
