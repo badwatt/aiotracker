@@ -42,7 +42,7 @@ h2{font-size:24px;letter-spacing:-.85px;margin:0 0 10px;font-weight:780}
 .title h2{margin:0}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,4vw,70px);margin-top:22px}
 .services .row{min-height:69px}
-.icon{width:38px;height:38px;background:#283b33;border-radius:10px;display:grid;place-items:center;font-weight:850;font-size:19px;letter-spacing:-1px}
+.icon{width:38px;height:38px;background:#1a261f;border-radius:10px;object-fit:cover;overflow:hidden;flex:none}
 .end{font-size:13px;color:var(--l);gap:8px}
 .end button{font-size:13px;padding:8px 17px;border:1px solid #607268;color:#fff;background:none}
 .end svg{color:#bdcabf}
@@ -60,7 +60,7 @@ button,summary,.button,select{cursor:pointer}
 button,.button{justify-content:center;text-decoration:none}
 button:hover,.button:hover{filter:brightness(1.09)}
 button:disabled{opacity:.55;cursor:not-allowed}
-nav a:hover,.end button:hover,.ghost:hover,.menu summary:hover{background:#ffffff0b;border-radius:28px}
+nav a:hover,.end button:hover,.ghost:hover,.menu>summary:hover{background:#ffffff0b;border-radius:28px}
 nav a:hover{border-radius:10px}
 :focus-visible{outline:3px solid var(--l);outline-offset:3px}
 main>section[id]{scroll-margin-top:20rem;outline:none}
@@ -78,9 +78,28 @@ summary::-webkit-details-marker{display:none}
 .account .pop{bottom:100%;width:100%}
 .account button{margin-top:12px;width:100%}
 .menu{position:relative}
-.menu summary{display:grid;place-items:center;width:40px;height:40px}
-.menu .pop{padding:6px;top:100%;min-width:max-content}
-.menu .pop button{border:0}
+.menu>summary{display:grid;place-items:center;width:40px;height:40px}
+.menu .pop{padding:6px;top:100%;right:0;width:min(260px,78vw);min-width:0}
+.menu .pop button{width:100%;border:0;justify-content:flex-start;padding:10px 12px;font-size:13px}
+.menu .unlink>summary{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:40px;padding:10px 12px;border-radius:8px;color:#ffb4a9;font-size:13px;font-weight:650}
+.menu .unlink[open]>summary{background:#ffffff0b}
+.unlink form{margin:4px 8px 8px;padding:10px;border-radius:10px;background:#2a1d1a}
+.unlink small{margin:0 0 10px;line-height:1.45}
+.unlink button{background:#ffb4a9;color:#2a140f;justify-content:center!important}
+.account .pop a{display:block;padding:10px 12px;margin-top:12px;border-radius:8px;background:#ffffff0b;text-decoration:none;font-weight:600;text-align:center}
+.account .pop a:hover{background:#ffffff18}
+.account .pop button{margin-top:8px}
+.account .pop button.secondary{color:#ffb4a9}
+.account-card{border-bottom:1px solid #303d34;padding:0 0 26px;margin:0 0 26px}
+.account-card h2{font-size:20px;margin:0 0 8px}
+.account-card form{margin-top:18px;max-width:430px}
+.danger-zone{border:1px solid #6b403a;border-radius:14px;padding:0 18px;margin-top:30px}
+.danger-zone>summary{padding:16px 0;color:#ffb4a9;font-weight:650}
+.danger-zone[open]{padding-bottom:18px}
+.danger-zone p{margin-top:0;font-size:14px}
+.danger-zone form{margin-top:14px;max-width:430px}
+.danger-zone button{background:#ffb4a9;color:#2a140f}
+.admin-note{background:#202e24;border-radius:10px;padding:14px 16px;font-size:14px;margin-top:16px}
 .art{pointer-events:none}
 .hero{isolation:isolate}
 .hero .art{z-index:-1}
@@ -89,10 +108,8 @@ summary::-webkit-details-marker{display:none}
 .manifest{display:inline}
 .manifest summary{display:inline-flex}
 code{display:block;position:relative;background:#111b15;padding:16px;margin-top:12px;border-radius:10px;user-select:all;color:var(--l)}
-.icon.trakt{color:#ffb4a9;background:#49302e}
-.icon.wetrakr{color:#accfff;background:#27384b}
-.icon.simkl{color:#c8eed1;background:#244338}
-.icon.mdblist{color:#ffe4a8;background:#413a28}
+.icon.trakt,.icon.wetrakr,.icon.simkl,.icon.mdblist{color:inherit;background:#1a261f}
+.icon.simkl{background:#e7efe8}
 .row{padding:8px 0}
 .title,.actions,.end{flex-wrap:wrap}
 .end{justify-content:flex-end}
@@ -171,6 +188,9 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
   small{font-size:13px;margin-top:2px}
   .services h2{margin-bottom:6px}
   .actions button{width:100%}
+  .menu .pop{right:0}
+  .account-card form,.danger-zone form{max-width:none}
+  .panel{padding:20px}
 }
 @media(max-width:380px){
   .content,.panel,.hero{padding:16px}
@@ -196,7 +216,8 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <span>Mi cuenta<small>{% if admin %}Administrador{% else %}Usuario{% endif %}</small></span><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M5 12h.2M12 12h.2M19 12h.2"/></svg></summary>
 <div class="pop">{{ email }}
 <small>{% if verified %}Email verificado{% else %}Email no verificado{% endif %}</small>
-<form method="post" action="/logout"><button>Cerrar sesión</button></form>
+<a href="#cuenta">Mi cuenta</a>
+<form method="post" action="/logout"><button class="secondary">Cerrar sesión</button></form>
 </div></details>
 </aside>{% endif %}
 <main>
@@ -261,17 +282,22 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <h2>Mis trackers</h2>
 {% for (key, name, enabled, active, linked) in providers %}
 <div class="row">
-<span class="icon {{ key }}" aria-hidden="true">{{ name.chars().next().unwrap_or(' ') }}</span>
+<img class="icon {{ key }}" src="/icons/{{ key }}.png" alt="" width="38" height="38">
 <div>{{ name }}
 {% if active %}<small class="tag">En uso</small>{% else if linked %}<small>Conectado</small>{% endif %}
 </div>
 <div class="end">
 {% if linked %}
 {% if !active %}<form method="post" action="/select"><button name="service" value="{{ key }}" aria-label="Usar {{ name }}">Usar</button></form>{% endif %}
-{% if enabled %}
 <details class="menu"><summary aria-label="Opciones de {{ name }}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M5 12h.2M12 12h.2M19 12h.2"/></svg></summary>
-<div class="pop"><button form="connect" name="service" value="{{ key }}">Reconectar {{ name }} ↗</button></div></details>
-{% endif %}
+<div class="pop">
+{% if enabled %}<button form="connect" name="service" value="{{ key }}">Reconectar {{ name }} ↗</button>{% endif %}
+<details class="unlink"><summary>Desvincular</summary><form method="post" action="/unlink">
+<input type="hidden" name="service" value="{{ key }}">
+<input type="hidden" name="confirm" value="{% if active %}last{% else %}inactive{% endif %}">
+<small>Se borrarán las credenciales locales. Tu historial en {{ name }} no cambiará.{% if active %} Si es el único tracker activo, se detendrá la sincronización.{% endif %}</small>
+<button>Confirmar desvinculación</button></form></details>
+</div></details>
 {% else if enabled %}
 <button form="connect" name="service" value="{{ key }}" aria-label="Conectar {{ name }}">Conectar ↗</button>
 {% else %}<small>No disponible</small>{% endif %}
@@ -357,6 +383,32 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <button class="secondary" name="action" value="test">Guardar y enviar prueba</button></div>
 <small>La prueba se envía a todos los canales activos.</small>
 </form></section>
+<section class="panel" id="cuenta" tabindex="-1">
+<h1>Mi cuenta</h1>
+<p>{{ email }}{% if verified %} · Email verificado{% else %} · Email no verificado{% endif %}</p>
+<div class="account-card"><h2>Contraseña</h2><p>Usa al menos 15 caracteres. Al cambiarla se cerrarán todas tus sesiones.</p>
+<form class="stack" method="post" action="/account"><input type="hidden" name="action" value="password">
+<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="128" required></label>
+<label>Repite la nueva contraseña<input type="password" name="confirm" autocomplete="new-password" minlength="15" maxlength="128" required></label>
+<button>Cambiar contraseña</button></form></div>
+<div class="account-card"><h2>Correo electrónico</h2>
+{% if admin %}<p class="admin-note">El correo del administrador se configura con ADMIN_EMAIL en el servidor.</p>
+{% else %}<p>{% if smtp %}Te enviaremos un código al nuevo correo. Tu dirección actual seguirá activa hasta confirmarlo.{% else %}El cambio es inmediato. El correo quedará sin verificar hasta que el servidor configure SMTP.{% endif %}</p>
+<form class="stack" method="post" action="/account"><input type="hidden" name="action" value="email">
+<label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<label>Nuevo correo<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
+<button>Cambiar correo</button></form>
+{% if !pending_email.is_empty() %}<form class="stack" method="post" action="/account"><input type="hidden" name="action" value="confirm">
+<p class="admin-note">Pendiente de confirmar: <strong>{{ pending_email }}</strong>. Escribe el código recibido en ese correo.</p>
+<label>Código de confirmación<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="32"></label>
+<button>Confirmar nuevo correo</button></form>{% endif %}{% endif %}</div>
+{% if !admin %}<details class="danger-zone"><summary>Eliminar mi cuenta</summary>
+<p>Se borrarán tu cuenta, tus trackers vinculados, tus credenciales OAuth, tu URL privada de AIOStreams y tus notificaciones. El historial de Trakt, WeTrakr, Simkl o MDBList no se modifica. Esta acción no se puede deshacer.</p>
+<form class="stack" method="post" action="/account"><input type="hidden" name="action" value="delete">
+<label>Confirma con tu contraseña actual<input type="password" name="current" autocomplete="current-password" required maxlength="128"></label>
+<button>Eliminar mi cuenta definitivamente</button></form></details>{% endif %}
+</section>
 {% if admin %}
 <section class="panel" id="usuarios" tabindex="-1">
 <h1>Administrar usuarios</h1>
@@ -390,6 +442,9 @@ window.addEventListener('hashchange', () => {
   navigate();
   document.querySelector('main > section:not([hidden])').focus({preventScroll:true});
 });
+for (const link of document.querySelectorAll('.pop a')) {
+  link.addEventListener('click', () => { link.closest('details').open = false; });
+}
 
 for (const select of document.querySelectorAll('[data-switch]')) {
   const button = document.createElement('button');

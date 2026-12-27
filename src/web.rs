@@ -1,3 +1,4 @@
+mod account;
 mod auth;
 use super::*;
 use crate::mail;
@@ -49,6 +50,7 @@ struct Page {
     legacy: Vec<String>,
     admin: bool,
     active_key: String,
+    pending_email: String,
     smtp: bool,
     verified: bool,
     notify: NotificationSettings,
@@ -342,6 +344,9 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/admin", post(manage))
         .route("/notifications", post(notifications))
         .route("/select", post(select_provider))
+        .route("/unlink", post(account::unlink))
+        .route("/account", post(account::change))
+        .route("/icons/{name}", get(provider_icon))
         .route("/sync", post(save_sync))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));
@@ -369,7 +374,7 @@ fn routes(web: Arc<Web>) -> Router {
           (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),
           (header::X_FRAME_OPTIONS,"DENY"),
           (header::HeaderName::from_static("permissions-policy"),"camera=(), microphone=(), geolocation=()"),
-          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-0An/6PMVKbSk3e7pGcsiMQY38qE+wKKBcDCJG+qn0dc='; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
+          (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'sha256-r2rD6DuVOaW9sVlSeeJEmZf27IYaZuHbQhHt6PTGBNE='; img-src 'self'; style-src 'unsafe-inline'; form-action 'self' https://auth.trakt.tv https://api.wetrakr.com https://simkl.com https://mdblist.com; frame-ancestors 'none'; base-uri 'none'")
         ] {res.headers_mut().insert(key,header::HeaderValue::from_static(value));}
         if secure {res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY,header::HeaderValue::from_static("max-age=31536000"));}
         res
@@ -384,6 +389,17 @@ async fn forgot_page(State(w): State<Arc<Web>>) -> Result<Response> {
 async fn register_page(State(w): State<Arc<Web>>) -> Result<Response> {
     w.page("register").html()
 }
+async fn provider_icon(Path(name): Path<String>) -> Result<Response> {
+    let bytes: &'static [u8] = match name.as_str() {
+        "trakt.png" => include_bytes!("../templates/icons/trakt.png"),
+        "wetrakr.png" => include_bytes!("../templates/icons/wetrakr.png"),
+        "simkl.png" => include_bytes!("../templates/icons/simkl.png"),
+        "mdblist.png" => include_bytes!("../templates/icons/mdblist.png"),
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
+}
+
 async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
     let user = match w.user(&h).await {
         Ok(u) => u,
@@ -406,6 +422,15 @@ async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response>
             |r| r.get(0),
         )
         .map_err(|_| INTERNAL)?;
+    page.pending_email = db
+        .query_row(
+            "SELECT email FROM email_changes WHERE session=? AND expires>unixepoch()",
+            [&user.session],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| INTERNAL)?
+        .unwrap_or_default();
     let notify_raw: Option<String> = db
         .query_row(
             "SELECT config FROM alerts WHERE account=?",
@@ -560,10 +585,7 @@ async fn manage(State(w): State<Arc<Web>>, h: HeaderMap, Form(f): Form<Admin>) -
             "Invitación en curso. El enlace caduca en 20 minutos."
         }
         "revoke" => {
-            let mut accounts = w.app.accounts.write().await;
-            let token:String=w.app.db.lock().await.query_row("DELETE FROM users WHERE access=(SELECT access FROM logins WHERE email=? AND admin=0) RETURNING manifest",[email],|r|r.get(0)).optional().map_err(|_|INTERNAL)?.ok_or(StatusCode::NOT_FOUND)?;
-            accounts.remove(&digest(&token));
-            let _ = w.app.clear_alert_settings(&token).await;
+            account::remove(&w, &user, &email).await?;
             "Cuenta y acceso eliminados."
         }
         _ => return Err(BAD),

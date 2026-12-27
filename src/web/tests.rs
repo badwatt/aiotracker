@@ -1400,6 +1400,7 @@ async fn connect_multiple_trackers_and_select_active() {
     let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(script));
     assert!(csp.contains(&format!("'sha256-{hash}'")));
     assert!(!html.contains("type=\"checkbox\""));
+    assert!(html.contains("/icons/trakt.png"));
 
     let save = |service, history| {
         http.post(format!("{site}/sync"))
@@ -1454,6 +1455,46 @@ async fn connect_multiple_trackers_and_select_active() {
             .unwrap(),
         2
     );
+    drop(db);
+    let unlink = |service, confirm| {
+        http.post(format!("{site}/unlink"))
+            .header("origin", base)
+            .header("cookie", &cookie)
+            .form(&[("service", service), ("confirm", confirm)])
+            .send()
+    };
+    let blocked = unlink("trakt", "last").await.unwrap();
+    assert!(blocked.text().await.unwrap().contains("Usar"));
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "trakt"
+    );
+    assert_eq!(unlink("wetrakr", "inactive").await.unwrap().status(), 200);
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "trakt"
+    );
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row("SELECT count(*) FROM oauth", [], |r| r.get::<_, usize>(0))
+            .unwrap(),
+        1
+    );
+    // Stale confirmations must not turn into removal of the last active service.
+    assert_eq!(unlink("trakt", "inactive").await.unwrap().status(), 409);
+    assert_eq!(unlink("trakt", "last").await.unwrap().status(), 200);
+    assert!(app.account(&manifest).await.is_err());
+    let db = app.db.lock().await;
+    for table in ["oauth", "active_trackers", "connections"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+    }
 }
 
 #[tokio::test]
@@ -1679,6 +1720,469 @@ async fn notification_validation_preserves_existing_settings_without_forwarding_
             .unwrap()
             .ntfy_token
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn email_change_without_smtp_is_immediate_and_unique() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    let old_email = "direct@example.org";
+    let password = "a sufficiently long password";
+    let hash = auth::password(password.into(), None).await.unwrap();
+    {
+        let db = app.db.lock().await;
+        db.execute(
+            "INSERT INTO users VALUES(?, 'direct-access', 'direct-manifest', NULL)",
+            [old_email],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO logins(access,email,password,verified) VALUES('direct-access',?,?,1)",
+            params![old_email, hash],
+        )
+        .unwrap();
+    }
+    let cookie = cookie_pair(&login(&http, &site, base, old_email, password).await);
+    let post = |email: &'static str| {
+        let cookie = cookie.clone();
+        let http = http.clone();
+        let site = site.clone();
+        async move {
+            http.post(format!("{site}/account"))
+                .header("origin", base)
+                .header("cookie", cookie)
+                .form(&[("action", "email"), ("current", password), ("email", email)])
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        }
+    };
+    assert!(
+        post(ADMIN_EMAIL)
+            .await
+            .contains("Ese correo no está disponible.")
+    );
+    let changed = post("direct-new@example.org").await;
+    assert!(changed.contains("Correo actualizado"));
+    assert!(changed.contains("Email no verificado"));
+    assert_eq!(
+        login(&http, &site, base, old_email, password)
+            .await
+            .status(),
+        200
+    );
+    let new_cookie =
+        cookie_pair(&login(&http, &site, base, "direct-new@example.org", password).await);
+    assert_eq!(
+        http.get(format!("{site}/"))
+            .header("cookie", new_cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let db = app.db.lock().await;
+    let (email, verified): (String, bool) = db
+        .query_row(
+            "SELECT email,verified FROM logins WHERE access='direct-access'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(email, "direct-new@example.org");
+    assert!(!verified);
+}
+
+#[tokio::test]
+async fn account_password_email_change_and_self_delete() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let (smtp_port, messages) = smtp_stub().await;
+    let mailer = Arc::new(mail::Mailer::local(smtp_port));
+    let web = Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: Some(mailer),
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    });
+    let site = listen(routes(web)).await;
+    let http = client();
+    let old_email = "user@example.org";
+    let new_email = "new@example.org";
+    let old_password = "a sufficiently long password";
+    let new_password = "another sufficiently long password";
+    let hash = auth::password(old_password.into(), None).await.unwrap();
+    let (access, manifest): (String, String) = {
+        let db = app.db.lock().await;
+        let access = "user-access";
+        let manifest = "user-manifest";
+        db.execute(
+            "INSERT INTO users(name,access,manifest) VALUES(?,?,?)",
+            params![old_email, access, manifest],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO logins(access,email,password,verified) VALUES(?,?,?,1)",
+            params![access, old_email, hash],
+        )
+        .unwrap();
+        (access.into(), manifest.into())
+    };
+    let cookie = cookie_pair(&login(&http, &site, base, old_email, old_password).await);
+    let post_account = |form: Vec<(&'static str, String)>| {
+        let cookie = cookie.clone();
+        let http = http.clone();
+        let site = site.clone();
+        async move {
+            http.post(format!("{site}/account"))
+                .header("origin", base)
+                .header("cookie", cookie)
+                .form(&form)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let wrong = post_account(vec![
+        ("action", "email".into()),
+        ("current", "wrong password".into()),
+        ("email", new_email.into()),
+    ])
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(wrong.contains("La contraseña actual no es correcta."));
+
+    let pending = post_account(vec![
+        ("action", "email".into()),
+        ("current", old_password.into()),
+        ("email", new_email.into()),
+    ])
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(pending.contains("Introduce el código enviado"));
+    assert!(pending.contains("Pendiente de confirmar"));
+    assert!(pending.contains(new_email));
+    let code = {
+        let mut mails = messages.lock().await;
+        let body = decode_qp(&mails.pop().expect("confirmation mail"));
+        let marker = "AIOTracker: ";
+        let start = body.rfind(marker).expect("code in mail") + marker.len();
+        body[start..].split_whitespace().next().unwrap().to_owned()
+    };
+    let bad_code = post_account(vec![
+        ("action", "confirm".into()),
+        ("code", "wrong-code".into()),
+    ])
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(bad_code.contains("Código incorrecto"));
+    let confirmed = post_account(vec![("action", "confirm".into()), ("code", code)])
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(confirmed.contains("Correo actualizado"));
+    {
+        let db = app.db.lock().await;
+        let (email, verified): (String, bool) = db
+            .query_row(
+                "SELECT email,verified FROM logins WHERE access=?",
+                [&access],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(email, new_email);
+        assert!(verified);
+    }
+    assert_eq!(
+        login(&http, &site, base, old_email, old_password)
+            .await
+            .status(),
+        200
+    );
+    let new_cookie = cookie_pair(&login(&http, &site, base, new_email, old_password).await);
+    let mismatch = http
+        .post(format!("{site}/account"))
+        .header("origin", base)
+        .header("cookie", &new_cookie)
+        .form(&[
+            ("action", "password"),
+            ("current", old_password),
+            ("password", new_password),
+            ("confirm", "different password value"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(mismatch.contains("Elige una contraseña"));
+    let changed = http
+        .post(format!("{site}/account"))
+        .header("origin", base)
+        .header("cookie", &new_cookie)
+        .form(&[
+            ("action", "password"),
+            ("current", old_password),
+            ("password", new_password),
+            ("confirm", new_password),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), 303);
+    assert_eq!(
+        login(&http, &site, base, new_email, old_password)
+            .await
+            .status(),
+        200
+    );
+    let final_cookie = cookie_pair(&login(&http, &site, base, new_email, new_password).await);
+    assert_eq!(
+        http.get(format!("{site}/"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        303
+    );
+    // The administrator account cannot change its configured email or self-delete.
+    let admin_cookie = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    for action in [
+        vec![
+            ("action", "email".to_string()),
+            ("current", ADMIN_PASSWORD.to_string()),
+            ("email", "other@example.org".to_string()),
+        ],
+        vec![
+            ("action", "delete".to_string()),
+            ("current", ADMIN_PASSWORD.to_string()),
+        ],
+    ] {
+        let response = http
+            .post(format!("{site}/account"))
+            .header("origin", base)
+            .header("cookie", &admin_cookie)
+            .form(&action)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(response.contains("se gestionan en el servidor"));
+    }
+    // Link data and a notification destination must be removed with the account.
+    let cfg = Config {
+        service: Mdblist,
+        client_id: String::new(),
+        token: "binding".into(),
+        features: Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    };
+    let cfg_json = serde_json::to_string(&cfg).unwrap();
+    {
+        let db = app.db.lock().await;
+        db.execute(
+            "INSERT INTO connections VALUES(?,?,?,?)",
+            params![access, "mdblist", cfg_json, "binding"],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO oauth VALUES('binding',?1,?2)",
+            params![
+                "{\"access\":\"a\",\"refresh\":\"r\",\"expires\":9999999999}",
+                access
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO active_trackers VALUES(?, 'mdblist')",
+            [&access],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO delivered VALUES(?, 'event', 1)",
+            [digest(&manifest)],
+        )
+        .unwrap();
+    }
+    app.set_alert_settings(
+        &manifest,
+        &NotificationSettings {
+            email: new_email.into(),
+            email_enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    app.install(&manifest, Remote::new(cfg).unwrap()).await;
+    let wrong_delete = http
+        .post(format!("{site}/account"))
+        .header("origin", base)
+        .header("cookie", &final_cookie)
+        .form(&[("action", "delete"), ("current", "wrong password")])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(wrong_delete.contains("La contraseña actual no es correcta."));
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row(
+                "SELECT count(*) FROM users WHERE access=?",
+                [&access],
+                |r| r.get::<_, usize>(0)
+            )
+            .unwrap(),
+        1
+    );
+    let deleted = http
+        .post(format!("{site}/account"))
+        .header("origin", base)
+        .header("cookie", &final_cookie)
+        .form(&[("action", "delete"), ("current", new_password)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 303);
+    assert!(app.account(&manifest).await.is_err());
+    let db = app.db.lock().await;
+    for table in [
+        "connections",
+        "oauth",
+        "active_trackers",
+        "alerts",
+        "delivered",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM users WHERE access=?",
+            [&access],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM logins WHERE access=?",
+            [&access],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn account_and_unlink_routes_require_origin_and_session() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    init_app(&app, base, false).await;
+    let site = listen(routes(Arc::new(Web {
+        app: app.clone(),
+        admin: ADMIN_EMAIL.into(),
+        mail: None,
+        base: base.into(),
+        registration: false,
+        clients: HashMap::new(),
+        pending: Default::default(),
+        http: Client::new(),
+    })))
+    .await;
+    let http = client();
+    for path in ["/account", "/unlink"] {
+        assert_eq!(
+            http.post(format!("{site}{path}"))
+                .form(&[("action", "delete"), ("current", "x")])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let valid = if path == "/account" {
+            vec![("action", "delete"), ("current", "x")]
+        } else {
+            vec![("service", "trakt"), ("confirm", "inactive")]
+        };
+        assert_eq!(
+            http.post(format!("{site}{path}"))
+                .header("origin", base)
+                .form(&valid)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    for icon in ["trakt.png", "wetrakr.png", "simkl.png", "mdblist.png"] {
+        assert_eq!(
+            http.get(format!("{site}/icons/{icon}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    assert_eq!(
+        http.get(format!("{site}/icons/missing.png"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
     );
 }
 

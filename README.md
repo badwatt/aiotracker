@@ -93,6 +93,15 @@ Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al com
 2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, pulsa **Copiar URL** y pega el enlace privado en AIOStreams.
 3. El primer proveedor se activa automáticamente. Conectar o reconectar otros proveedores no cambia el tracker activo. Para cambiarlo, pulsa **Usar** junto al que prefieras.
 4. Para cambiar qué sincroniza el tracker activo, ajusta los interruptores y pulsa **Guardar**. No hace falta volver a autorizarlo.
+5. En **⋯ → Desvincular** eliminas un proveedor y sus credenciales locales. Si es el tracker activo y hay otros vinculados, primero debes pulsar **Usar** en otro; si es el único, se avisa de que se detendrá la sincronización. El historial del proveedor no se modifica.
+
+Los iconos de los proveedores se sirven desde el propio servidor (`/icons/`) y no cargan recursos de terceros en el navegador.
+
+### Cuenta de usuario
+
+En **Mi cuenta** cada usuario puede cambiar su contraseña, cambiar su correo y eliminar su propia cuenta. Las tres acciones exigen la contraseña actual. Con SMTP activo, el cambio de correo envía un código al nuevo correo y la dirección anterior sigue funcionando hasta confirmarlo; sin SMTP el cambio es inmediato y el correo queda sin verificar. Al cambiar la contraseña se cierran todas las sesiones.
+
+Al eliminar la cuenta se borran la cuenta, los trackers vinculados, las credenciales OAuth, la URL privada, las notificaciones y los registros de entrega locales; no se modifica el historial de los proveedores. El administrador no puede eliminar su propia cuenta desde la web ni cambiar su correo desde **Mi cuenta**: `ADMIN_EMAIL` se gestiona en el servidor y las bajas de otras cuentas se hacen en **Administrar usuarios**.
 
 La conexión usa PKCE S256 y un `state` de un solo uso ligado a la sesión del navegador; el callback exige una sesión iniciada. Para revocar el acceso, elimina el usuario en **Administrar usuarios**: se borran su sesión, sus tokens OAuth y su manifest. En este modo no se cargan los perfiles headless del entorno. Protege la interfaz con HTTPS y limita peticiones en el proxy, especialmente al abrir el registro o antes de exponer los endpoints de login. Las credenciales de proveedor, los tokens OAuth y los tokens de sesión/enlace se guardan en SQLite sin cifrado de aplicación (los tokens de sesión y enlace se guardan como hash): restringe el volumen y sus copias de seguridad. Si cambias de proveedor o funciones, actualiza el manifest en AIOStreams.
 

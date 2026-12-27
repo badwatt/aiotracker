@@ -6,10 +6,10 @@ use tokio::sync::Semaphore;
 // Keep password hashing off HTTP workers and bound peak memory use.
 static HASH_SLOTS: Semaphore = Semaphore::const_new(2);
 
-fn policy() -> &'static str {
+pub(super) fn policy() -> &'static str {
     "Elige una contraseña de 15 a 128 caracteres y repítela en ambos campos."
 }
-fn valid_password(value: &str) -> bool {
+pub(super) fn valid_password(value: &str) -> bool {
     let count = value.chars().count();
     (15..=128).contains(&count)
         && value.trim().chars().count() >= 8
@@ -27,7 +27,7 @@ fn dummy_hash() -> &'static str {
     })
 }
 
-async fn password(value: String, existing: Option<String>) -> Result<String> {
+pub(super) async fn password(value: String, existing: Option<String>) -> Result<String> {
     let permit = tokio::time::timeout(Duration::from_secs(5), HASH_SLOTS.acquire())
         .await
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
@@ -74,6 +74,10 @@ pub(super) async fn init(
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access TEXT NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS links(email TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,purpose TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,count INTEGER NOT NULL,expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS email_changes(session TEXT PRIMARY KEY,email TEXT NOT NULL,code TEXT NOT NULL,expires INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS remove_email_changes AFTER DELETE ON sessions BEGIN
+          DELETE FROM email_changes WHERE session=old.id;
+        END;
         CREATE TRIGGER IF NOT EXISTS remove_login AFTER DELETE ON users BEGIN
           DELETE FROM sessions WHERE access=old.access;
           DELETE FROM links WHERE email=(SELECT email FROM logins WHERE access=old.access);
@@ -168,7 +172,7 @@ impl Web {
         Some(digest(raw))
     }
 
-    async fn limit(&self, id: &str, max: i64, seconds: i64) -> Result<()> {
+    pub(super) async fn limit(&self, id: &str, max: i64, seconds: i64) -> Result<()> {
         let db = self.app.db.lock().await;
         db.execute("DELETE FROM attempts WHERE expires<=unixepoch()", [])
             .map_err(|_| INTERNAL)?;
