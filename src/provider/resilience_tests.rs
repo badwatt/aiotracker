@@ -107,6 +107,63 @@ async fn mdblist_oauth_uses_bearer_only_and_follows_header_cursors() {
 }
 
 #[tokio::test]
+async fn wetrakr_nothing_to_remove_is_idempotent_but_real_errors_fail() {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let log = captured.clone();
+    let router = Router::new().fallback(post(move |uri: Uri, Json(body): Json<Value>| {
+        let log = log.clone();
+        async move {
+            log.lock().await.push((uri.path().to_owned(), body));
+            Json(json!({
+                "notFound":{},
+                "errored":{"episodes":[{"show":{"ids":{"imdb":"tt123"}},"season":2,"number":7,"status":"watched","error":"Nothing to remove"}]}
+            }))
+        }
+    }));
+    let remote = stub(
+        Wetrakr,
+        Features {
+            history: true,
+            progress: true,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    let event: Event = serde_json::from_value(json!({
+        "id":"wt-nothing","event":"unplayed","at":123,"metaId":"tt123","videoId":"tt123:2:7","season":2,"episode":7,"ids":{"imdb":"tt123"}
+    })).unwrap();
+    remote.send("series", &event).await.unwrap();
+    {
+        let requests = captured.lock().await;
+        assert_eq!(requests[0].0, "/sync/tracking/remove/all");
+        let episode = &requests[0].1["shows"][0]["seasons"][0]["episodes"][0];
+        assert_eq!(episode["number"], 7);
+        assert_eq!(episode["status"], "watched");
+    }
+    let failing = Router::new().fallback(post(|| async {
+        Json(json!({"errored":{"movies":[{"ids":{"imdb":"tt999"},"status":"watched","error":"Title unavailable"}]}}))
+    }));
+    let remote = stub(
+        Wetrakr,
+        Features {
+            history: true,
+            progress: true,
+            ..WATCHLIST
+        },
+        failing,
+    )
+    .await;
+    let movie: Event =
+        serde_json::from_value(json!({"id":"wt-bad","event":"unplayed","at":123,"metaId":"tt999"}))
+            .unwrap();
+    assert_eq!(
+        remote.send("movie", &movie).await,
+        Err(StatusCode::UNPROCESSABLE_ENTITY)
+    );
+}
+
+#[tokio::test]
 async fn cursor_cycles_stop_before_repeating_a_page() {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();

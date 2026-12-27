@@ -165,12 +165,27 @@ impl Remote {
         if (!remove && has_errors(&v["not_found"]))
             || ["errored", "errors", "error"]
                 .iter()
-                .any(|k| has_errors(&v[*k]))
+                .any(|k| has_errors(&v[*k]) && !(remove && only_nothing_to_remove(&v[*k])))
         {
             eprintln!("provider {} rejected write to {path}", self.name());
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         Ok(())
+    }
+}
+fn only_nothing_to_remove(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            if let Some(error) = object.get("error") {
+                return error
+                    .as_str()
+                    .is_some_and(|text| text.eq_ignore_ascii_case("Nothing to remove"));
+            }
+            !object.is_empty() && object.values().all(only_nothing_to_remove)
+        }
+        Value::Array(items) => !items.is_empty() && items.iter().all(only_nothing_to_remove),
+        Value::String(text) => text.eq_ignore_ascii_case("Nothing to remove"),
+        _ => false,
     }
 }
 fn has_errors(v: &Value) -> bool {
