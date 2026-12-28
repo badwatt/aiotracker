@@ -173,36 +173,32 @@ impl Remote {
             Err(error) => return fallback(error),
         };
         let mut next = old.unwrap_or_default();
-        if features.progress
-            && (next.playback.is_none()
-                || next.signatures[0].as_ref() != Some(&signature(&activities, 0)))
-        {
-            next.playback = Some(self.wetrakr_playback().await?);
-            next.signatures[0] = Some(signature(&activities, 0));
-        }
-        if features.history
-            && (next.history_watched.is_none()
-                || next.signatures[1].as_ref() != Some(&signature(&activities, 1)))
-        {
-            let (watched, items) = self.wetrakr_history().await?;
-            next.history_watched = Some(watched);
-            next.history_items = Some(items);
-            next.signatures[1] = Some(signature(&activities, 1));
-        }
-        if features.favourites
-            && (next.watchlist.is_none()
-                || next.signatures[2].as_ref() != Some(&signature(&activities, 2)))
-        {
-            next.watchlist = Some(self.wetrakr_watchlist().await?);
-            next.signatures[2] = Some(signature(&activities, 2));
-        }
-        if features.ratings
-            && (next.ratings.is_none()
-                || next.signatures[3].as_ref() != Some(&signature(&activities, 3)))
-        {
-            next.ratings = Some(self.wetrakr_ratings().await?);
-            next.signatures[3] = Some(signature(&activities, 3));
-        }
+        // Keep the long, paginated history scan from blocking independent lists.
+        // Each lane reads one page at a time; publish only after both succeed.
+        let signatures = std::array::from_fn(|i| Some(signature(&activities, i)));
+        let changed = |i: usize| next.signatures[i] != signatures[i];
+        let history = async {
+            if features.history && (next.history_watched.is_none() || changed(1)) {
+                let (watched, items) = self.wetrakr_history().await?;
+                next.history_watched = Some(watched);
+                next.history_items = Some(items);
+            }
+            Ok::<_, StatusCode>(())
+        };
+        let other_lists = async {
+            if features.progress && (next.playback.is_none() || changed(0)) {
+                next.playback = Some(self.wetrakr_playback().await?);
+            }
+            if features.favourites && (next.watchlist.is_none() || changed(2)) {
+                next.watchlist = Some(self.wetrakr_watchlist().await?);
+            }
+            if features.ratings && (next.ratings.is_none() || changed(3)) {
+                next.ratings = Some(self.wetrakr_ratings().await?);
+            }
+            Ok::<_, StatusCode>(())
+        };
+        tokio::try_join!(history, other_lists)?;
+        next.signatures = signatures;
         let snapshot = next.build(features).ok_or(UP)?;
         *self.wetrakr_cache.lock().await = Some(next);
         Ok(snapshot)

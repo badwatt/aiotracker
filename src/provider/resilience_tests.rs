@@ -317,6 +317,50 @@ async fn pause_during_pull_cannot_republish_old_progress() {
 }
 
 #[tokio::test]
+async fn wetrakr_overlaps_history_with_other_lists_without_publishing_partial_reads() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let router = Router::new().fallback(get(move |uri: Uri| {
+        let barrier = barrier.clone();
+        let fail = fail.clone();
+        let counter = counter.clone();
+        async move {
+            match uri.path() {
+                "/sync/last_activities" => return Ok(Json(json!({"all":"v1"}))),
+                "/sync/tracking/watched/movies" | "/sync/tracking/planning/movies" => {
+                    barrier.wait().await;
+                }
+                "/sync/tracking/planning/shows" if fail.swap(false, Ordering::SeqCst) => {
+                    return Err(StatusCode::BAD_GATEWAY);
+                }
+                _ => {}
+            }
+            if uri.path().ends_with("/movies") {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Json(json!([])))
+        }
+    }));
+    let remote = stub(
+        Wetrakr,
+        Features {
+            history: true,
+            ..WATCHLIST
+        },
+        router,
+    )
+    .await;
+    let read = || tokio::time::timeout(Duration::from_secs(2), remote.read());
+    assert!(matches!(read().await.expect("lists must overlap"), Err(UP)));
+    assert!(remote.wetrakr_cache.lock().await.is_none());
+    let complete = read().await.unwrap().unwrap();
+    assert!(complete.watched.is_some() && complete.watchlist.is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
 async fn wetrakr_incremental_cache_skips_unchanged_lists_and_serves_cache_on_429() {
     let phase = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(Mutex::new(Vec::new()));

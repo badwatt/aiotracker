@@ -566,13 +566,19 @@ async fn pull<T: Tracker>(
     let t = &account.tracker;
     app.record_aio(&token, "pull", t.name()).await;
     // Leave time for serialization before AIOStreams' 20s pull deadline.
-    let read = tokio::time::timeout(Duration::from_secs(18), t.read())
-        .await
-        .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
-    let snapshot = match read {
+    let read = tokio::time::timeout(Duration::from_secs(18), t.read()).await;
+    let timed_out = read.is_err();
+    let snapshot = match read.unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT)) {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            let detail = format!("{} devolvio HTTP {}", t.name(), error.as_u16());
+            let detail = if timed_out {
+                format!(
+                    "{}: AIOTracker agotó el plazo de lectura de 18 s (HTTP 504)",
+                    t.name()
+                )
+            } else {
+                format!("{} devolvio HTTP {}", t.name(), error.as_u16())
+            };
             app.record_sync_error(&token, "pull", t.name(), &detail)
                 .await;
             if matches!(error, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {

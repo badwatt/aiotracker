@@ -375,7 +375,10 @@ async fn sync_status_and_activity_are_recorded_without_private_data() {
             )
             .unwrap();
         assert_eq!(kind, "pull");
-        assert_eq!(detail, "stub devolvio HTTP 504");
+        assert_eq!(
+            detail,
+            "stub: AIOTracker agotó el plazo de lectura de 18 s (HTTP 504)"
+        );
     }
 }
 
