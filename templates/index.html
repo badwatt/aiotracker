@@ -12,7 +12,7 @@ body{margin:0;background:#0b100e;color:#f5f8f2;font:15px system-ui;display:flex;
 aside,main{background:#131b17;border-radius:16px;min-width:0}
 aside{position:sticky;top:12px;align-self:start;height:calc(100vh - 24px);width:clamp(210px,20vw,260px);display:flex;flex-direction:column;padding:30px 16px 18px}
 main{flex:1}
-.logo{display:flex;align-items:center;font-size:23px;font-weight:850;letter-spacing:-1.3px;gap:12px;margin:0 10px 52px}
+.logo{display:flex;align-items:center;font-size:23px;font-weight:850;letter-spacing:-1.3px;gap:12px;margin:0 10px 52px;color:#f5f8f2;text-decoration:none}
 .logo i{width:28px;height:28px;border:4px solid var(--l);border-top-color:transparent;border-radius:50%;transform:rotate(35deg);display:grid;place-items:center}
 .logo i:after{content:'';background:var(--l);border-radius:100%;width:9px;height:9px}
 nav a,.profile,.row,.end,.title{display:flex;align-items:center;gap:14px}
@@ -483,10 +483,10 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 </head>
 <body{% if view != "dashboard" && view != "remap" %} class="auth"{% endif %}>
 {% if view == "dashboard" || view == "remap" %}<aside>{% endif %}
-<div class="logo"><i aria-hidden="true"></i>AIOTracker</div>
+<a class="logo" href="/"><i aria-hidden="true"></i>AIOTracker</a>
 {% if view == "dashboard" || view == "remap" %}
 <nav aria-label="Principal">
-<a href="{% if view == "remap" %}/{% endif %}#inicio"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>Inicio</a>
+<a href="/"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>Inicio</a>
 <a href="{% if view == "remap" %}/{% endif %}#actividad"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg>Actividad</a>
 <a href="{% if view == "remap" %}/{% endif %}#avisos"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 21H14"/></svg>Notificaciones</a>
 {% if admin %}<a href="{% if view == "remap" %}/{% endif %}#usuarios"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 21V19A6 6 0 0 1 9 13H11A6 6 0 0 1 17 19V21M10 3A4 4 0 1 0 10 11A4 4 0 1 0 10 3M17 4Q23 7 17 10M19 14Q23 15 22 21"/></svg>Usuarios</a>{% endif %}
@@ -752,7 +752,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 {% for (key, name, enabled, active, linked, health, limitations, replica) in providers %}
 {% if linked && !active && !active_key.is_empty() %}
 <section class="panel replica-setup" id="replica-{{ key }}" tabindex="-1">
-<a href="#inicio">← Mis trackers</a><h1>Réplica de {{ connected }}</h1>
+<a href="/">← Mis trackers</a><h1>Réplica de {{ connected }}</h1>
 <p>{{ connected }} → {{ name }}. Los cambios en {{ name }} no se enviarán al principal ni a AIOStreams.</p>
 {% if replica.configured %}<strong>{{ replica.label }}</strong>
 <small>{% if replica.since.is_empty() %}Biblioteca completa y cambios nuevos{% else %}Solo cambios desde {{ replica.since }} UTC{% endif %}</small>
@@ -931,9 +931,11 @@ function navigate() {
   const page = (hashTarget && hashTarget.closest('main > section')) || Array.from(pages).find(item => '#' + item.id === location.hash) || document.getElementById(defaultId) || pages[0];
   for (const item of pages) item.hidden = item !== page;
   for (const link of links) {
-    if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page');
+    const href = link.getAttribute('href');
+    if (href === '#' + page.id || (page.id === 'inicio' && href === '/')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  if (page.id === 'inicio' && location.hash === '#inicio') history.replaceState(null, '', location.pathname + location.search);
   if (hashTarget?.matches('.setting, .danger-zone')) hashTarget.open = true;
   if (hashTarget && !hashTarget.matches('main > section')) hashTarget.scrollIntoView({block: 'start'});
   else window.scrollTo(0, 0);

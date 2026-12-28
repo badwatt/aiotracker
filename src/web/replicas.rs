@@ -803,6 +803,40 @@ fn rejected_groups(
     Ok(groups)
 }
 
+async fn fallback_meta(
+    w: &Web,
+    access: &str,
+    target_binding: &str,
+    features: Features,
+    kind: &str,
+    source: &str,
+) -> Option<(String, i64)> {
+    let bindings: Vec<String> = {
+        let db = w.app.db.lock().await;
+        let Ok(mut stmt) = db.prepare(
+            "SELECT binding FROM connections WHERE access=? AND binding<>? ORDER BY CASE service WHEN 'trakt' THEN 1 WHEN 'mdblist' THEN 2 WHEN 'simkl' THEN 3 ELSE 4 END",
+        ) else {
+            return None;
+        };
+        let Ok(rows) = stmt.query_map(params![access, target_binding], |r| r.get::<_, String>(0))
+        else {
+            return None;
+        };
+        rows.filter_map(|row| row.ok()).collect()
+    };
+    for binding in bindings {
+        let Ok(other) = remote(w, &binding, features).await else {
+            continue;
+        };
+        if let Ok(Ok(Some(value))) =
+            tokio::time::timeout(Duration::from_secs(6), other.match_meta(kind, source)).await
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
 async fn remap_view(
     w: &Web,
     user: &auth::User,
@@ -876,13 +910,22 @@ async fn remap_view(
                 tokio::time::timeout(Duration::from_secs(10), target.match_meta(&kind, &source))
                     .await;
             let value = match result {
-                Ok(Ok(value)) => value,
+                Ok(Ok(Some(value))) => Some(value),
+                Ok(Ok(None)) => {
+                    fallback_meta(w, &user.access, &binding, p.target.features, &kind, &source)
+                        .await
+                }
                 Ok(Err(_)) | Err(_) => {
-                    view.error = format!(
-                        "No se pudieron consultar los títulos en {}.",
-                        view.target_name
-                    );
-                    None
+                    let fallback =
+                        fallback_meta(w, &user.access, &binding, p.target.features, &kind, &source)
+                            .await;
+                    if fallback.is_none() {
+                        view.error = format!(
+                            "No se pudieron consultar los títulos en {}.",
+                            view.target_name
+                        );
+                    }
+                    fallback
                 }
             };
             titles_cache.insert(title_key.clone(), value);

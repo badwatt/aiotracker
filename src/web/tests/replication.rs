@@ -449,7 +449,7 @@ async fn remap_unmatched_episodes_through_provider_search() {
         let query = uri.query().unwrap_or_default();
         assert_eq!(uri.path(), "/search/show");
         if query.contains("quick_search=true") {
-            Json(json!({"search":[{"title":"Origen","year":2020,"ids":{"imdbid":"tt1","tmdbid":1}}],"total":1}))
+            Json(json!({"search":[],"total":0}))
         } else {
             Json(json!({"search":[
                 {"title":"Destino","year":2024,"ids":{"tmdbid":99}},
