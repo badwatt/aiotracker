@@ -694,6 +694,32 @@ impl Remote {
             return Ok(None);
         }
         let media = if kind == "movie" { "movie" } else { "show" };
+        if let Some(tmdb) = id
+            .strip_prefix("tmdb:")
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+        {
+            let req = self.request(&format!("/tmdb/{media}/{tmdb}"), None);
+            let res = match self.execute(req).await {
+                Ok(res) => res,
+                Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
+                Err(status) => return Err(status),
+            };
+            let value: Value = res.json().await.map_err(|_| UP)?;
+            let title = value["title"].as_str().unwrap_or_default().trim();
+            if !title.is_empty() {
+                let poster = value["poster"]
+                    .as_str()
+                    .filter(|poster| !poster.is_empty())
+                    .map(|poster| poster.replace("/t/p/original/", "/t/p/w300/"));
+                return Ok(Some(MetaInfo {
+                    title: title.chars().take(200).collect(),
+                    year: value["year"].as_i64().unwrap_or(0),
+                    poster,
+                    tmdb: Some(tmdb),
+                }));
+            }
+        }
         let req = self.request(&format!("/search/{media}"), None).query(&[
             ("query", id),
             ("quick_search", "true"),
