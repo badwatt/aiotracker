@@ -433,8 +433,12 @@ async fn remap_unmatched_episodes_through_provider_search() {
     let target = listen(Router::new().fallback(any(|uri: Uri| async move {
         match uri.path() {
             "/shows/tt1" => Json(json!({"title":"Origen","year":2020})),
+            "/shows/999/seasons" => Json(json!([
+                {"number":1,"episodes":[{"number":1},{"number":2}]},
+                {"number":2,"episodes":[]}
+            ])),
             "/search/show" => Json(json!([
-                {"show":{"title":"Destino","year":2024,"ids":{"tmdb":99}}},
+                {"show":{"title":"Destino","year":2024,"ids":{"tmdb":99,"trakt":999}}},
                 {"show":{"title":"Sin ids","year":2025,"ids":{}}}
             ])),
             path => panic!("unexpected request {path}"),
@@ -550,6 +554,7 @@ async fn remap_unmatched_episodes_through_provider_search() {
             ("kind", "series"),
             ("season", "2"),
             ("target_meta", "tmdb:99"),
+            ("target_trakt", "999"),
             ("target_title", "Destino"),
             ("target_year", "2024"),
             ("q", "Destino"),
@@ -563,7 +568,8 @@ async fn remap_unmatched_episodes_through_provider_search() {
         html.contains("¿Es la ficha correcta?")
             && html.contains("Destino (2024)")
             && html.contains("Guardar y reintentar")
-            && html.contains("name=\"target_season\"")
+            && html.contains("name=\"target_season\" value=\"1\"")
+            && html.contains("Temporada 1 · 2 episodios")
     );
     let saved = post("/replicas/remap")
         .form(&[

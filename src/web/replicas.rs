@@ -617,6 +617,10 @@ pub(super) struct RemapView {
     pub query: String,
     pub candidates: Vec<RemapCandidate>,
     pub default_target_season: String,
+    pub target_seasons: Vec<RemapTargetSeason>,
+    pub has_target_seasons: bool,
+    pub single_target_value: String,
+    pub single_target_label: String,
     pub error: String,
     pub chosen_active: bool,
     pub chosen_meta: String,
@@ -653,8 +657,16 @@ pub(super) struct RemapCandidate {
     pub year: i64,
     pub year_label: String,
     pub meta: String,
+    pub trakt: i64,
     pub tone: u8,
     pub initials: String,
+}
+
+#[derive(Default)]
+pub(super) struct RemapTargetSeason {
+    pub value: u32,
+    pub label: String,
+    pub selected: bool,
 }
 
 #[derive(Deserialize)]
@@ -665,6 +677,7 @@ pub(super) struct RemapForm {
     kind: Option<String>,
     season: Option<i64>,
     target_meta: Option<String>,
+    target_trakt: Option<i64>,
     target_season: Option<i64>,
     target_title: Option<String>,
     target_year: Option<i64>,
@@ -780,7 +793,7 @@ async fn remap_view(
         let groups = rejected_groups(&db, &binding)?;
         let mut q = db
             .prepare(
-                "SELECT source_meta,kind,season,target_meta,target_title,target_year FROM replica_mappings WHERE target=?",
+                "SELECT source_meta,kind,season,target_meta,target_season,target_title,target_year FROM replica_mappings WHERE target=?",
             )
             .map_err(|_| INTERNAL)?;
         let rows = q
@@ -793,8 +806,9 @@ async fn remap_view(
                     ),
                     (
                         r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, i64>(6)?,
                     ),
                 ))
             })
@@ -849,13 +863,18 @@ async fn remap_view(
         let mapped = mappings
             .get(&(source.clone(), kind.clone(), season))
             .or_else(|| mappings.get(&(source.clone(), kind.clone(), -1)))
-            .map(|(meta, title, year)| {
-                if title.is_empty() {
+            .map(|(meta, target_season, title, year)| {
+                let base = if title.is_empty() {
                     meta.clone()
                 } else if *year > 0 {
                     format!("{title} ({year})")
                 } else {
                     title.clone()
+                };
+                if season >= 0 && *target_season >= 0 {
+                    format!("{base} · T{target_season}")
+                } else {
+                    base
                 }
             })
             .unwrap_or_default();
@@ -927,6 +946,7 @@ async fn remap_view(
                                 title: c.title,
                                 year: c.year,
                                 meta: c.meta,
+                                trakt: c.trakt,
                             })
                             .collect();
                     }
@@ -992,6 +1012,10 @@ pub(super) async fn remap_post(
         if !provider::valid_meta(&target_meta) {
             return Err(BAD);
         }
+        let target_trakt = f.target_trakt.unwrap_or(0);
+        if !(0..=1_000_000_000_000).contains(&target_trakt) {
+            return Err(BAD);
+        }
         let title: String = f
             .target_title
             .unwrap_or_default()
@@ -1021,6 +1045,51 @@ pub(super) async fn remap_post(
             remap.chosen_year_label = year_label(year);
             remap.chosen_tone = tone_for(&format!("{target_meta}:{title}"));
             remap.chosen_initials = initials_for(&title);
+            if season >= 0 {
+                let target = remote(&w, &p.target.token, p.target.features).await?;
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    target.trakt_seasons(target_trakt, &target_meta),
+                )
+                .await
+                {
+                    Ok(Ok(seasons)) if !seasons.is_empty() => {
+                        let preferred = if seasons
+                            .iter()
+                            .any(|(number, _)| i64::from(*number) == season)
+                        {
+                            season as u32
+                        } else if seasons.iter().any(|(number, _)| *number == 1) {
+                            1
+                        } else {
+                            seasons[0].0
+                        };
+                        remap.target_seasons = seasons
+                            .into_iter()
+                            .map(|(number, count)| RemapTargetSeason {
+                                value: number,
+                                label: format!(
+                                    "Temporada {number} · {count} {}",
+                                    if count == 1 { "episodio" } else { "episodios" }
+                                ),
+                                selected: number == preferred,
+                            })
+                            .collect();
+                        remap.has_target_seasons = true;
+                        remap.default_target_season = preferred.to_string();
+                        if remap.target_seasons.len() == 1 {
+                            remap.single_target_value = remap.target_seasons[0].value.to_string();
+                            remap.single_target_label = remap.target_seasons[0].label.clone();
+                        }
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) | Err(_) => {
+                        remap.error =
+                            "No se pudieron consultar las temporadas de la ficha de destino."
+                                .into();
+                    }
+                }
+            }
         }
         return remap_page(&w, user, "", remap).await;
     }

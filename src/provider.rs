@@ -317,6 +317,7 @@ pub(crate) struct MatchCandidate {
     pub title: String,
     pub year: i64,
     pub meta: String,
+    pub trakt: i64,
 }
 impl Tracker for Remote {
     fn name(&self) -> &str {
@@ -440,12 +441,45 @@ impl Remote {
             let Some(meta) = preferred_meta(&show["ids"]) else {
                 continue;
             };
+            let trakt = show["ids"]["trakt"].as_i64().unwrap_or(0);
             result.push(MatchCandidate {
                 title: title.chars().take(200).collect(),
                 year: show["year"].as_i64().unwrap_or(0),
                 meta,
+                trakt,
             });
         }
+        Ok(result)
+    }
+    pub(crate) async fn trakt_seasons(&self, trakt: i64, meta: &str) -> Result<Vec<(u32, usize)>> {
+        if self.cfg.service != Trakt {
+            return Ok(Vec::new());
+        }
+        let path = if trakt > 0 {
+            format!("/shows/{trakt}/seasons")
+        } else if valid_meta(meta) {
+            format!("/shows/{meta}/seasons")
+        } else {
+            return Ok(Vec::new());
+        };
+        let req = self.request(&path, None).query(&[("extended", "episodes")]);
+        let res = match self.execute(req).await {
+            Ok(res) => res,
+            Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(Vec::new()),
+            Err(status) => return Err(status),
+        };
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let mut result: Vec<(u32, usize)> = value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|season| {
+                let number = u32::try_from(season["number"].as_u64()?).ok()?;
+                let episodes = season["episodes"].as_array().map_or(0, Vec::len);
+                (episodes > 0).then_some((number, episodes))
+            })
+            .collect();
+        result.sort_by_key(|(number, _)| *number);
         Ok(result)
     }
     pub(crate) async fn retry_delay(&self) -> u64 {

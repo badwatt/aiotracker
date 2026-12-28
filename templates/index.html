@@ -295,7 +295,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .season-copy{min-width:150px;flex:1}
 .season-copy strong{display:block;font-size:14px;font-weight:700}
 .season-copy small{display:block;color:#96ab9c;font-size:12px;margin-top:2px}
-.season-mapped{font-size:12px;font-weight:650;color:var(--l);background:#1c3022;border-radius:20px;padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
+.season-mapped{font-size:12px;font-weight:600;color:#ffd7a1;background:#332b1c;border-radius:20px;padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
 .season-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
 .season-actions form{margin:0}
 button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;border-radius:22px}
@@ -343,6 +343,13 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 .remap-season-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .remap-season-field input{width:94px;background:#101c15;border:1px solid #4c6656;border-radius:12px;padding:10px 12px;margin:0;font:700 17px system-ui;color:#f4faf2;text-align:center}
 .remap-season-field label{font-size:13px;color:#c4d4c7;font-weight:600}
+.remap-season-fixed{display:flex;align-items:center;gap:11px;background:#14251a;border:1px solid #2d4a36;border-radius:12px;padding:11px 13px}
+.remap-season-fixed>span{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#264831;color:var(--l);font-weight:800;flex:none}
+.remap-season-fixed strong{display:block;font-size:14px}
+.remap-season-fixed small{display:block;font-size:12px;color:#9bb0a0;margin-top:2px}
+.remap-season-select{display:grid;gap:6px;max-width:420px}
+.remap-season-select label{font-size:13px;font-weight:650;color:#dbe8dc}
+.remap-season-select select{width:100%;background:#101c15;border:1px solid #4c6656;border-radius:12px;padding:11px 13px;margin:0;font:650 15px system-ui;color:#f4faf2}
 .remap-hint{font-size:12px;color:#96ab9c;margin:8px 0 0}
 .remap-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center}
 .remap-actions .button,.remap-actions button{min-height:42px}
@@ -507,7 +514,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 </div>
 <form class="remap-confirm" method="post" action="/replicas/remap" aria-label="Confirmar correspondencia">
 <input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="save"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ remap.chosen_meta }}"><input type="hidden" name="target_title" value="{{ remap.chosen_title }}"><input type="hidden" name="target_year" value="{{ remap.chosen_year }}"><input type="hidden" name="q" value="{{ remap.query }}">
-<fieldset>{% if remap.has_season %}<legend>Temporada en la ficha de destino</legend><div class="remap-season-field"><input id="target-season" type="number" name="target_season" min="0" max="500" inputmode="numeric" value="{{ remap.default_target_season }}" required><label for="target-season">Temporada en {{ remap.chosen_title }}</label></div><p class="remap-hint">Si la ficha de destino solo tiene una temporada, elige 1.</p>{% else %}<legend>Confirmar destino</legend><input type="hidden" name="target_season" value="-1"><p class="remap-hint">Se asociará el elemento completo a esta ficha.</p>{% endif %}</fieldset>
+<fieldset>{% if remap.has_season %}<legend>Temporada en la ficha de destino</legend>{% if remap.has_target_seasons %}{% if remap.target_seasons.len() == 1 %}<input type="hidden" name="target_season" value="{{ remap.single_target_value }}"><div class="remap-season-fixed"><span aria-hidden="true">✓</span><div><strong>{{ remap.single_target_label }}</strong><small>Única temporada disponible en esta ficha</small></div></div>{% else %}<div class="remap-season-select"><label for="target-season">Temporada en {{ remap.chosen_title }}</label><select id="target-season" name="target_season" required>{% for opt in remap.target_seasons %}<option value="{{ opt.value }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>{% endfor %}</select></div>{% endif %}{% else %}<div class="remap-season-field"><input id="target-season" type="number" name="target_season" min="0" max="500" inputmode="numeric" value="{{ remap.default_target_season }}" required><label for="target-season">Temporada en {{ remap.chosen_title }}</label></div>{% endif %}<p class="remap-hint">{% if remap.has_target_seasons %}Se muestran las temporadas disponibles en la ficha de destino.{% else %}Si la ficha de destino solo tiene una temporada, elige 1.{% endif %}</p>{% else %}<legend>Confirmar destino</legend><input type="hidden" name="target_season" value="-1"><p class="remap-hint">Se asociará el elemento completo a esta ficha.</p>{% endif %}</fieldset>
 <div class="remap-actions"><button type="submit">Guardar y reintentar</button><a class="button secondary" href="/replicas/remap?service={{ remap.service }}&source={{ remap.active_source }}&kind={{ remap.active_kind }}&season={{ remap.active_season }}">Elegir otra ficha</a></div>
 </form>
 </section>
@@ -530,7 +537,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 <p class="remap-results-label">{% if remap.candidates.len() == 1 %}1 resultado{% else %}{{ remap.candidates.len() }} resultados{% endif %} en {{ remap.target_name }}</p>
 <ul class="remap-results" aria-label="Resultados en {{ remap.target_name }}">
 {% for c in remap.candidates %}
-<li><form class="remap-result" method="post" action="/replicas/remap" aria-label="Elegir {{ c.title }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="choose"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><input type="hidden" name="q" value="{{ remap.query }}"><div class="cover small tone-{{ c.tone }}" aria-hidden="true"><span>{{ c.initials }}</span></div><div class="result-copy"><strong>{{ c.title }}</strong>{% if !c.year_label.is_empty() %}<small>{{ c.year_label }}</small>{% endif %}</div><button type="submit" class="compact">Elegir</button></form></li>
+<li><form class="remap-result" method="post" action="/replicas/remap" aria-label="Elegir {{ c.title }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="choose"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_trakt" value="{{ c.trakt }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><input type="hidden" name="q" value="{{ remap.query }}"><div class="cover small tone-{{ c.tone }}" aria-hidden="true"><span>{{ c.initials }}</span></div><div class="result-copy"><strong>{{ c.title }}</strong>{% if !c.year_label.is_empty() %}<small>{{ c.year_label }}</small>{% endif %}</div><button type="submit" class="compact">Elegir</button></form></li>
 {% endfor %}
 </ul>
 {% endif %}
@@ -552,8 +559,8 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 {% for s in t.seasons %}
 <li class="season-row{% if !s.mapped.is_empty() %} is-mapped{% endif %}">
 <div class="season-copy"><strong>{{ s.label }}</strong><small>{{ s.count_label }}</small></div>
-{% if !s.mapped.is_empty() %}<span class="season-mapped"><span aria-hidden="true">✓</span> {{ s.mapped }}</span>{% endif %}
-<div class="season-actions"><form method="get" action="/replicas/remap" aria-label="Elegir ficha para {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="compact">{% if !s.mapped.is_empty() %}Cambiar ficha{% else %}Elegir ficha{% endif %}</button></form>{% if !s.mapped.is_empty() %}<form method="post" action="/replicas/remap" aria-label="Quitar correspondencia de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Quitar</button></form>{% endif %}</div>
+{% if !s.mapped.is_empty() %}<span class="season-mapped">Último destino: {{ s.mapped }}</span>{% endif %}
+<div class="season-actions"><form method="get" action="/replicas/remap" aria-label="Elegir ficha para {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="compact">{% if !s.mapped.is_empty() %}Revisar ficha{% else %}Elegir ficha{% endif %}</button></form>{% if !s.mapped.is_empty() %}<form method="post" action="/replicas/remap" aria-label="Quitar correspondencia de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Quitar</button></form>{% endif %}</div>
 </li>
 {% endfor %}
 </ol>
