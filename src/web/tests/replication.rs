@@ -379,8 +379,8 @@ async fn new_only_baseline_and_filtered_activity_survive_rejections() {
             && html.contains("Réplica activada")
             && html.contains("1 título con rechazos")
             && html.contains("1 título afectado · 2 elementos rechazados")
-            && html.contains("Reintentar rechazados")
-            && html.contains("Descartar rechazados")
+            && html.contains("Reintentar")
+            && html.contains("Descartar")
     );
     assert!(
         !html.contains("solo principal") && !html.contains("otra cuenta") && !html.contains("tt3")
@@ -524,8 +524,8 @@ async fn remap_unmatched_episodes_through_provider_search() {
     assert!(
         html.contains("Origen (2020)")
             && html.contains("Temporada 2")
-            && html.contains("Elegir destino")
-            && html.contains("1 título con rechazos")
+            && html.contains("1 episodio rechazado")
+            && html.contains("Elegir ficha")
             && html.contains("Arreglar rechazados")
     );
     let html = get("/replicas/remap?service=trakt&source=tt1&kind=series&season=2&q=Destino")
@@ -539,7 +539,31 @@ async fn remap_unmatched_episodes_through_provider_search() {
         html.contains("Destino")
             && html.contains("2024")
             && html.contains("name=\"target_meta\" value=\"tmdb:99\"")
+            && html.contains("1 resultado en Trakt")
             && !html.contains("Sin ids")
+    );
+    let chosen = post("/replicas/remap")
+        .form(&[
+            ("service", "trakt"),
+            ("action", "choose"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "tmdb:99"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+            ("q", "Destino"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chosen.status(), 200);
+    let html = chosen.text().await.unwrap();
+    assert!(
+        html.contains("¿Es la ficha correcta?")
+            && html.contains("Destino (2024)")
+            && html.contains("Guardar y reintentar")
+            && html.contains("name=\"target_season\"")
     );
     let saved = post("/replicas/remap")
         .form(&[

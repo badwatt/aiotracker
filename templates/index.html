@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
-<title>{% if view == "dashboard" %}Conexiones{% else %}Acceso{% endif %} · AIOTracker</title>
+<title>{% if view == "dashboard" %}Conexiones{% else if view == "remap" %}Arreglar rechazados{% else %}Acceso{% endif %} · AIOTracker</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#0b100e;color:#f5f8f2;font:15px system-ui;display:flex;padding:12px;gap:12px;min-height:100vh;max-width:1550px;margin:auto;--l:#c0f479}
@@ -255,19 +255,135 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .activity-filters a[aria-current]{background:var(--l);color:#101c11}
 .replica-setup .scope{margin-top:24px}
 .replica-setup .scope select{width:100%;margin-top:8px}
-.rejected{background:#30241d;padding:16px;border-radius:12px;margin:16px 0}
-.rejected strong{color:#ffb4a9}
-.rejected .actions{margin-top:14px}
-.remap{border-top:1px solid #233229;margin-top:22px;padding-top:18px}
-.remap h2{font-size:17px;margin:0 0 8px}
-.remap h3{font-size:15px;margin:18px 0 10px}
-.remap-list{list-style:none;padding:0;margin:0;display:grid;gap:10px}
-.remap-list li{background:#0e1612;border:1px solid #24342a;border-radius:10px;padding:12px;display:grid;gap:8px}
-.remap-list li small{display:block;margin-top:3px;color:#a9b8ac}
-.remap-list li form{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:0}
-.remap-list li label{flex:1;min-width:150px;font-size:13px}
-.remap-list li label input{margin-top:4px}
-.remap-search{margin-top:16px}
+.rejected{display:grid;grid-template-columns:auto 1fr;gap:12px 14px;align-items:start;background:linear-gradient(135deg,#2c2418,#201d16);border:1px solid #4a3825;padding:16px;border-radius:16px;margin:16px 0}
+.rejected-icon{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:#4a3320;color:#ffd29f}
+.rejected-copy strong{color:#ffe0ba;font-size:15px;display:block}
+.rejected-copy p{margin:4px 0 0;color:#d6c4ae;font-size:13px;line-height:1.45}
+.rejected-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.rejected-actions form{display:flex;gap:8px;flex-wrap:wrap}
+.rejected-actions .button,.rejected-actions button{padding:10px 16px;font-size:13px;min-height:40px}
+.rejected-actions .ghost{color:#e8dccf}
+.remap-main{background:linear-gradient(180deg,#1d3628 0,#131b17 300px);padding:0 0 28px;overflow:hidden}
+.remap-main output{margin:18px 36px 0;background:#203729;color:#e7f7e3}
+.remap-overview,.remap-flow{padding:26px 36px 40px;max-width:1040px}
+.remap-flow{max-width:900px;margin:0 auto}
+.remap-back{display:inline-flex;align-items:center;gap:6px;color:#c8d8cb;text-decoration:none;font-size:13px;font-weight:650;padding:8px 12px;border-radius:22px;background:#ffffff0d;margin-bottom:24px}
+.remap-back:hover{background:#ffffff17;color:#fff}
+.remap-kicker{font-size:12px;font-weight:700;color:var(--l);letter-spacing:.02em;margin:0 0 6px}
+.remap-top h1{font-size:clamp(38px,6vw,64px);letter-spacing:-.055em;line-height:1.02;margin:0 0 12px;font-weight:850}
+.remap-lede{max-width:62ch;color:#c2d1c5;font-size:15px;line-height:1.55;margin:0 0 26px}
+.remap-facts{display:flex;flex-wrap:wrap;gap:8px;margin:-8px 0 20px}
+.remap-facts span{font-size:12px;font-weight:650;color:#d7e6d8;background:#ffffff0f;border:1px solid #ffffff12;border-radius:20px;padding:7px 12px}
+.remap-alert{background:#382b1d;border:1px solid #5b4328;color:#ffd8a3;border-radius:12px;padding:12px 14px;font-size:13px;margin:0 0 18px}
+.cover{width:112px;height:112px;border-radius:14px;display:grid;place-items:center;flex:none;color:#0c190f;font-weight:850;font-size:38px;letter-spacing:-.08em;box-shadow:0 12px 28px #0007,inset 0 0 0 1px #ffffff26;overflow:hidden;line-height:1}
+.cover span{transform:translateY(-1px)}
+.cover.small{width:54px;height:54px;border-radius:9px;font-size:19px;box-shadow:none}
+.tone-1{background:linear-gradient(135deg,#d4ff9a,#4da26a)}
+.tone-2{background:linear-gradient(135deg,#a8f0c0,#246b55)}
+.tone-3{background:linear-gradient(135deg,#e4ed96,#758b3f)}
+.tone-4{background:linear-gradient(135deg,#b8f2d8,#236b63)}
+.tone-5{background:linear-gradient(135deg,#e9e6ac,#687a38)}
+.remap-titles{display:grid;gap:16px}
+.remap-title{background:#101913;border:1px solid #24372b;border-radius:20px;padding:18px;box-shadow:0 16px 40px #0000001f}
+.remap-title-head{display:flex;gap:18px;align-items:center}
+.remap-title-head .cover{width:92px;height:92px;font-size:30px}
+.remap-title h2{font-size:clamp(23px,3vw,30px);letter-spacing:-.035em;line-height:1.1;margin:0}
+.remap-title-sub{margin:5px 0 0;font-size:13px;color:#9bb0a0}
+.season-list{list-style:none;margin:16px 0 0;padding:0;display:grid;gap:4px}
+.season-row{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:12px;background:#0b130e;border:1px solid transparent;flex-wrap:wrap}
+.season-row:hover{background:#15251b}
+.season-copy{min-width:150px;flex:1}
+.season-copy strong{display:block;font-size:14px;font-weight:700}
+.season-copy small{display:block;color:#96ab9c;font-size:12px;margin-top:2px}
+.season-mapped{font-size:12px;font-weight:650;color:var(--l);background:#1c3022;border-radius:20px;padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
+.season-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.season-actions form{margin:0}
+button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;border-radius:22px}
+.season-row form button.compact{background:#203126;color:#edf6ec;font-weight:650}
+.season-row form button.compact:hover{background:var(--l);color:#101c11;filter:none}
+.season-row form button.ghost.compact{background:transparent;color:#c6d5c9}
+.remap-flow-head{display:flex;gap:18px;align-items:flex-end;margin-bottom:24px}
+.remap-flow-head .cover{width:96px;height:96px;font-size:32px}
+.remap-flow-head h1{font-size:clamp(32px,5vw,48px);letter-spacing:-.045em;margin:0 0 8px;line-height:1.05}
+.remap-flow-head .remap-lede{margin:0}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.remap-searchbox{display:block;margin:0 0 20px}
+.remap-searchbox form{display:flex;align-items:center;gap:8px;background:#0c1510;border:1px solid #2d4536;border-radius:32px;padding:6px 8px 6px 18px;box-shadow:0 8px 24px #0003}
+.remap-searchbox form:focus-within{border-color:var(--l);box-shadow:0 0 0 3px #c0f47933}
+.remap-searchbox svg{color:#8fa897;flex:none}
+.remap-searchbox input{flex:1;min-width:0;background:none;border:0;color:#f4faf2;font:500 16px system-ui;padding:11px 4px;margin:0;outline:none}
+.remap-searchbox input::placeholder{color:#788e7f}
+.remap-searchbox button{border-radius:24px;padding:10px 20px;font-size:13px;min-height:40px;flex:none}
+.remap-results-label{color:#9bb0a0;font-size:12px;font-weight:650;margin:0 0 8px 4px}
+.remap-results{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.remap-result{display:flex;align-items:center;gap:14px;padding:9px 12px;border-radius:14px;background:#0d1711;border:1px solid transparent;margin:0}
+.remap-result:hover{background:#182a1f;border-color:#294333}
+.result-copy{flex:1;min-width:0}
+.result-copy strong{display:block;font-size:16px;line-height:1.3;letter-spacing:-.01em}
+.result-copy small{display:block;color:#96ab9c;font-size:12px;margin-top:2px}
+.remap-result button.compact{background:#213425;color:#edf6ec;font-weight:700}
+.remap-result button.compact:hover{background:var(--l);color:#101c11;filter:none}
+.remap-empty{text-align:center;padding:34px 18px;color:#c2d1c5}
+.remap-empty.small{display:flex;flex-direction:column;align-items:center;gap:4px;padding:28px 16px;font-size:13px}
+.remap-empty h2{margin:10px 0 4px;font-size:22px}
+.remap-empty p{margin:0 0 18px;font-size:14px}
+.remap-empty-icon{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;background:#203628;color:var(--l);margin:0 auto}
+.remap-empty.small .remap-empty-icon{width:44px;height:44px}
+.remap-match{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:stretch;margin:0 0 18px}
+.match-card{background:#0d1711;border:1px solid #24382b;border-radius:18px;padding:16px;display:flex;flex-direction:column;align-items:flex-start;gap:5px}
+.match-card .cover{width:76px;height:76px;font-size:25px;margin-bottom:7px}
+.match-card small{font-size:11px;color:#96ab9c;margin:0}
+.match-card strong{font-size:17px;letter-spacing:-.02em;line-height:1.25}
+.match-card>span{font-size:12px;color:#b9cbbd;margin-top:2px}
+.match-target{border-color:#395940;background:linear-gradient(160deg,#17291d,#0d1711)}
+.match-arrow{display:grid;place-items:center;color:var(--l)}
+.remap-confirm{background:#0d1711;border:1px solid #24382b;border-radius:18px;padding:18px}
+.remap-confirm fieldset{border:0;padding:0;margin:0}
+.remap-confirm legend{font-size:13px;font-weight:700;color:#dbe8dc;padding:0;margin:0 0 10px}
+.remap-season-field{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.remap-season-field input{width:94px;background:#101c15;border:1px solid #4c6656;border-radius:12px;padding:10px 12px;margin:0;font:700 17px system-ui;color:#f4faf2;text-align:center}
+.remap-season-field label{font-size:13px;color:#c4d4c7;font-weight:600}
+.remap-hint{font-size:12px;color:#96ab9c;margin:8px 0 0}
+.remap-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center}
+.remap-actions .button,.remap-actions button{min-height:42px}
+@media(max-width:700px){
+  .rejected-actions{align-items:stretch}
+  .rejected-actions .button{width:100%}
+  .rejected-actions form{width:100%}
+  .rejected-actions form button{flex:1}
+}
+@media(max-width:760px){
+  .remap-overview,.remap-flow{padding:20px 16px 28px}
+  .remap-main output{margin:14px 16px 0}
+  .remap-top h1{font-size:clamp(36px,11vw,48px)}
+  .remap-title{padding:14px;border-radius:16px}
+  .remap-title-head{gap:13px}
+  .remap-title-head .cover{width:70px;height:70px;font-size:23px;border-radius:11px}
+  .remap-title h2{font-size:22px}
+  .season-row{padding:11px;gap:10px}
+  .season-copy{min-width:0;flex-basis:100%}
+  .season-actions{margin-left:0;flex:1}
+  .season-actions form{flex:1}
+  .season-actions form button{width:100%}
+  .season-mapped{order:2}
+  .remap-flow-head{align-items:center;gap:14px}
+  .remap-flow-head .cover{width:72px;height:72px;font-size:23px}
+  .remap-flow-head h1{font-size:34px}
+  .remap-searchbox form{padding:5px 6px 5px 14px;gap:4px}
+  .remap-searchbox input{font-size:15px;padding:10px 2px}
+  .remap-searchbox button{padding:9px 14px}
+  .remap-result{gap:11px;padding:9px}
+  .remap-result .cover.small{width:46px;height:46px;font-size:17px}
+  .remap-match{grid-template-columns:1fr;gap:8px}
+  .match-arrow{transform:rotate(90deg);height:26px}
+  .match-card{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}
+  .match-card .cover{width:54px;height:54px;font-size:19px;margin:0}
+  .match-card small,.match-card strong,.match-card>span{width:100%;margin:0}
+  .match-card>span{margin-top:0}
+  .remap-actions{flex-direction:column;align-items:stretch}
+  .remap-actions button,.remap-actions .button{width:100%}
+}
+
 .tracker-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;margin:6px 0 22px}
 .tracker-title h1{margin:0}
 .sync-button:disabled{opacity:1;cursor:progress}
@@ -356,28 +472,98 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .review-conflicts{max-height:200px;overflow:auto;padding-left:18px;font-size:14px}
 </style>
 </head>
-<body{% if view != "dashboard" %} class="auth"{% endif %}>
-{% if view == "dashboard" %}<aside>{% endif %}
+<body{% if view != "dashboard" && view != "remap" %} class="auth"{% endif %}>
+{% if view == "dashboard" || view == "remap" %}<aside>{% endif %}
 <div class="logo"><i aria-hidden="true"></i>AIOTracker</div>
-{% if view == "dashboard" %}
+{% if view == "dashboard" || view == "remap" %}
 <nav aria-label="Principal">
-<a href="#inicio"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>Inicio</a>
-<a href="#actividad"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg>Actividad</a>
-<a href="#avisos"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 21H14"/></svg>Notificaciones</a>
-{% if admin %}<a href="#usuarios"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 21V19A6 6 0 0 1 9 13H11A6 6 0 0 1 17 19V21M10 3A4 4 0 1 0 10 11A4 4 0 1 0 10 3M17 4Q23 7 17 10M19 14Q23 15 22 21"/></svg>Usuarios</a>{% endif %}
+<a href="{% if view == "remap" %}/{% endif %}#inicio"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>Inicio</a>
+<a href="{% if view == "remap" %}/{% endif %}#actividad"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg>Actividad</a>
+<a href="{% if view == "remap" %}/{% endif %}#avisos"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M4 17H20L18 14V9A6 6 0 0 0 6 9V14ZM10 21H14"/></svg>Notificaciones</a>
+{% if admin %}<a href="{% if view == "remap" %}/{% endif %}#usuarios"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 21V19A6 6 0 0 1 9 13H11A6 6 0 0 1 17 19V21M10 3A4 4 0 1 0 10 11A4 4 0 1 0 10 3M17 4Q23 7 17 10M19 14Q23 15 22 21"/></svg>Usuarios</a>{% endif %}
 </nav>
 <details class="account">
 <summary class="profile" aria-label="Mi cuenta"><b>{{ email.chars().next().unwrap_or('A').to_ascii_uppercase() }}</b>
 <span>Mi cuenta<small>{% if admin %}Administrador{% else %}Usuario{% endif %}</small></span><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M5 12h.2M12 12h.2M19 12h.2"/></svg></summary>
 <div class="pop">{{ email }}
 <small>{% if verified %}Email verificado{% else %}Email no verificado{% endif %}</small>
-<a href="#cuenta">Mi cuenta</a>
+<a href="{% if view == "remap" %}/{% endif %}#cuenta">Mi cuenta</a>
 <form method="post" action="/logout"><button class="secondary">Cerrar sesión</button></form>
 </div></details>
 </aside>{% endif %}
-<main{% if view == "dashboard" %} data-section="{{ section }}"{% endif %}>
+<main{% if view == "dashboard" %} data-section="{{ section }}"{% else if view == "remap" %} class="remap-main"{% endif %}>
 {% if !message.is_empty() %}<output role="status">{{ message }}</output>{% endif %}
-{% if view == "review" %}
+{% if view == "remap" %}
+{% if remap.chosen_active %}
+<section class="remap-flow" aria-labelledby="remap-title">
+<a class="remap-back" href="/replicas/remap?service={{ remap.service }}">← Volver a rechazados</a>
+<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div>
+<div><p class="remap-kicker">Confirmar correspondencia</p><h1 id="remap-title">¿Es la ficha correcta?</h1><p class="remap-lede">Se enviarán solo los cambios de este grupo a la ficha de destino y se reintentarán ahora.</p></div></header>
+{% if !remap.error.is_empty() %}<div class="remap-alert" role="alert">{{ remap.error }}</div>{% endif %}
+<div class="remap-match">
+<div class="match-card"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div><small>Origen</small><strong>{{ remap.active_title }}</strong><span>{{ remap.active_season_label }} · {{ remap.active_count_label }}</span></div>
+<div class="match-arrow" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12H19M14 7L19 12L14 17"/></svg></div>
+<div class="match-card match-target"><div class="cover tone-{{ remap.chosen_tone }}" aria-hidden="true"><span>{{ remap.chosen_initials }}</span></div><small>Destino en {{ remap.target_name }}</small><strong>{{ remap.chosen_title }}{% if !remap.chosen_year_label.is_empty() %} ({{ remap.chosen_year_label }}){% endif %}</strong><span>{% if remap.has_season %}Temporada por confirmar{% else %}Elemento completo{% endif %}</span></div>
+</div>
+<form class="remap-confirm" method="post" action="/replicas/remap" aria-label="Confirmar correspondencia">
+<input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="save"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ remap.chosen_meta }}"><input type="hidden" name="target_title" value="{{ remap.chosen_title }}"><input type="hidden" name="target_year" value="{{ remap.chosen_year }}"><input type="hidden" name="q" value="{{ remap.query }}">
+<fieldset>{% if remap.has_season %}<legend>Temporada en la ficha de destino</legend><div class="remap-season-field"><input id="target-season" type="number" name="target_season" min="0" max="500" inputmode="numeric" value="{{ remap.default_target_season }}" required><label for="target-season">Temporada en {{ remap.chosen_title }}</label></div><p class="remap-hint">Si la ficha de destino solo tiene una temporada, elige 1.</p>{% else %}<legend>Confirmar destino</legend><input type="hidden" name="target_season" value="-1"><p class="remap-hint">Se asociará el elemento completo a esta ficha.</p>{% endif %}</fieldset>
+<div class="remap-actions"><button type="submit">Guardar y reintentar</button><a class="button secondary" href="/replicas/remap?service={{ remap.service }}&source={{ remap.active_source }}&kind={{ remap.active_kind }}&season={{ remap.active_season }}">Elegir otra ficha</a></div>
+</form>
+</section>
+{% else if !remap.active_source.is_empty() %}
+<section class="remap-flow" aria-labelledby="remap-title">
+<a class="remap-back" href="/replicas/remap?service={{ remap.service }}">← Volver a rechazados</a>
+<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div>
+<div><p class="remap-kicker">{{ remap.active_title }}</p><h1 id="remap-title">{{ remap.active_season_label }}</h1><p class="remap-lede">{{ remap.active_count_label }}. Busca la ficha de {{ remap.target_name }} que corresponde a este grupo.</p></div></header>
+{% if !remap.error.is_empty() %}<div class="remap-alert" role="alert">{{ remap.error }}</div>{% endif %}
+<search class="remap-searchbox">
+<form method="get" action="/replicas/remap" aria-label="Buscar en {{ remap.target_name }}">
+<input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}">
+<label class="sr-only" for="remap-q">Buscar en {{ remap.target_name }}</label><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20L16 16"/></svg>
+<input id="remap-q" type="search" name="q" value="{{ remap.query }}" placeholder="Buscar serie o película" maxlength="120" required autocomplete="off" autocapitalize="none" spellcheck="false"><button type="submit">Buscar</button>
+</form>
+</search>
+{% if remap.candidates.is_empty() %}
+{% if !remap.query.is_empty() %}<div class="remap-empty small"><div class="remap-empty-icon" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20L16 16M8.5 11H13.5"/></svg></div><strong>Sin resultados</strong><span>Prueba con otro título o revisa la ortografía.</span></div>{% endif %}
+{% else %}
+<p class="remap-results-label">{% if remap.candidates.len() == 1 %}1 resultado{% else %}{{ remap.candidates.len() }} resultados{% endif %} en {{ remap.target_name }}</p>
+<ul class="remap-results" aria-label="Resultados en {{ remap.target_name }}">
+{% for c in remap.candidates %}
+<li><form class="remap-result" method="post" action="/replicas/remap" aria-label="Elegir {{ c.title }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="choose"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><input type="hidden" name="q" value="{{ remap.query }}"><div class="cover small tone-{{ c.tone }}" aria-hidden="true"><span>{{ c.initials }}</span></div><div class="result-copy"><strong>{{ c.title }}</strong>{% if !c.year_label.is_empty() %}<small>{{ c.year_label }}</small>{% endif %}</div><button type="submit" class="compact">Elegir</button></form></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+{% else %}
+<section class="remap-overview" aria-labelledby="remap-title">
+<a class="remap-back" href="/#replica-{{ remap.service }}">← Volver a la réplica</a>
+<header class="remap-top"><p class="remap-kicker">Réplica de {{ remap.target_name }}</p><h1 id="remap-title">Arreglar rechazados</h1><p class="remap-lede">{{ remap.target_name }} no reconoció estos cambios. Elige la ficha correcta para cada temporada y reintenta solo ese grupo.</p></header>
+{% if !remap.error.is_empty() %}<div class="remap-alert" role="alert">{{ remap.error }}</div>{% endif %}
+{% if !remap.titles.is_empty() %}<div class="remap-facts"><span>{{ remap.titles.len() }} {% if remap.titles.len() == 1 %}título{% else %}títulos{% endif %}</span><span>{{ remap.total_groups }} {% if remap.total_groups == 1 %}grupo{% else %}grupos{% endif %}</span><span>{{ remap.total_items }} {% if remap.total_items == 1 %}cambio rechazado{% else %}cambios rechazados{% endif %}</span></div>{% endif %}
+{% if remap.titles.is_empty() %}
+<div class="remap-empty"><div class="remap-empty-icon" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5L10 17L19 7"/></svg></div><h2>Todo en orden</h2><p>No quedan rechazos pendientes en esta réplica.</p><a class="button" href="/#replica-{{ remap.service }}">Volver a la réplica</a></div>
+{% else %}
+<div class="remap-titles">
+{% for t in remap.titles %}
+<article class="remap-title">
+<header class="remap-title-head"><div class="cover tone-{{ t.tone }}" aria-hidden="true"><span>{{ t.initials }}</span></div><div><p class="remap-kicker">{% if t.kind == "movie" %}Película{% else %}Serie{% endif %}{% if !t.year_label.is_empty() %} · {{ t.year_label }}{% endif %}</p><h2>{{ t.title }}</h2><p class="remap-title-sub">{{ t.seasons.len() }} {% if t.seasons.len() == 1 %}grupo pendiente{% else %}grupos pendientes{% endif %}</p></div></header>
+<ol class="season-list">
+{% for s in t.seasons %}
+<li class="season-row{% if !s.mapped.is_empty() %} is-mapped{% endif %}">
+<div class="season-copy"><strong>{{ s.label }}</strong><small>{{ s.count_label }}</small></div>
+{% if !s.mapped.is_empty() %}<span class="season-mapped"><span aria-hidden="true">✓</span> {{ s.mapped }}</span>{% endif %}
+<div class="season-actions"><form method="get" action="/replicas/remap" aria-label="Elegir ficha para {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="compact">{% if !s.mapped.is_empty() %}Cambiar ficha{% else %}Elegir ficha{% endif %}</button></form>{% if !s.mapped.is_empty() %}<form method="post" action="/replicas/remap" aria-label="Quitar correspondencia de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Quitar</button></form>{% endif %}</div>
+</li>
+{% endfor %}
+</ol>
+</article>
+{% endfor %}
+</div>
+{% endif %}
+</section>
+{% endif %}
+{% else if view == "review" %}
 <em>VISTA PREVIA</em>
 {% if review.switch %}
 <h1>Cambiar de principal</h1>
@@ -561,42 +747,7 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p>{{ connected }} → {{ name }}. Los cambios en {{ name }} no se enviarán al principal ni a AIOStreams.</p>
 {% if replica.configured %}<strong>{{ replica.label }}</strong>
 <small>{% if replica.since.is_empty() %}Biblioteca completa y cambios nuevos{% else %}Solo cambios desde {{ replica.since }} UTC{% endif %}</small>
-{% if replica.rejected > 0 %}<div class="rejected"><strong>{{ replica.rejected_summary }}</strong><p>El proveedor no aceptó estos cambios. Puede faltar el título o no coincidir la numeración de los episodios. No bloquean los demás envíos ni se reintentan automáticamente. Descartarlos los quita de la cola sin enviarlos.</p><form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}"><button name="action" value="retry" class="secondary">Reintentar rechazados</button><button name="action" value="discard" class="secondary">Descartar rechazados</button>{% if key.as_str() == "trakt" %}<button name="action" value="fix" class="secondary" formaction="/replicas/remap" formmethod="get">Arreglar rechazados</button>{% endif %}</form></div>{% endif %}
-{% if !remap.service.is_empty() && remap.service == key.as_str() %}
-<div class="remap">
-<h2>Arreglar rechazados</h2>
-{% if !remap.error.is_empty() %}<p class="note" role="alert">{{ remap.error }}</p>{% endif %}
-{% if remap.groups.is_empty() %}<p class="note">No quedan rechazos pendientes.</p>{% else %}
-<p class="note">Elige a qué ficha de {{ name }} corresponde cada grupo. Al guardar se reintentará solo ese grupo.</p>
-<ul class="remap-list">
-{% for group in remap.groups %}
-<li>
-<div><strong>{{ group.title }}</strong><small>{{ group.label }} · {{ group.count }} elementos{% if !group.mapped.is_empty() %} · Destino: {{ group.mapped }}{% endif %}</small></div>
-<div class="actions">
-<form method="get" action="/replicas/remap"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="source" value="{{ group.source }}"><input type="hidden" name="kind" value="{{ group.kind }}"><input type="hidden" name="season" value="{{ group.season }}"><button class="secondary">Elegir destino</button></form>
-{% if !group.mapped.is_empty() %}<form action="/replicas/remap" method="post"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ group.source }}"><input type="hidden" name="kind" value="{{ group.kind }}"><input type="hidden" name="season" value="{{ group.season }}"><button class="secondary">Quitar</button></form>{% endif %}
-</div>
-</li>
-{% endfor %}
-</ul>
-{% endif %}
-{% if !remap.active_source.is_empty() %}
-<div class="remap-search">
-<h3>{{ remap.active_label }}</h3>
-<form class="actions" method="get" action="/replicas/remap"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><label>Buscar en {{ name }}<input name="q" value="{{ remap.query }}" maxlength="120" required></label><button>Buscar</button></form>
-{% if !remap.candidates.is_empty() %}
-<ul class="remap-list">
-{% for c in remap.candidates %}
-<li>
-<form action="/replicas/remap" method="post"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="action" value="save"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><div><strong>{{ c.title }}</strong>{% if c.year > 0 %}<small>{{ c.year }}</small>{% endif %}</div>{% if remap.has_season %}<label>Temporada en destino<input type="number" name="target_season" min="0" max="500" value="{{ remap.default_target_season }}" required><small>Si la ficha de destino solo tiene una temporada, usa 1.</small></label>{% else %}<input type="hidden" name="target_season" value="-1">{% endif %}<button class="secondary">Usar esta ficha y reintentar</button></form>
-</li>
-{% endfor %}
-</ul>
-{% endif %}
-</div>
-{% endif %}
-</div>
-{% endif %}
+{% if replica.rejected > 0 %}<div class="rejected"><div class="rejected-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L22 20H2L12 3Z"/><path d="M12 9V14M12 17H12.1"/></svg></div><div class="rejected-copy"><strong>{{ replica.rejected_summary }}</strong><p>{{ name }} no reconoció estos cambios. Puedes buscar la ficha correcta para cada temporada o descartarlos sin enviarlos.</p></div><div class="rejected-actions">{% if key.as_str() == "trakt" %}<a class="button" href="/replicas/remap?service={{ key }}">Arreglar rechazados</a>{% endif %}<form action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}"><button name="action" value="retry" class="secondary">Reintentar</button><button name="action" value="discard" class="ghost">Descartar</button></form></div></div>{% endif %}
 <form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}">{% if replica.paused %}<button name="action" value="resume">Reanudar</button>{% else %}<button class="secondary" name="action" value="pause">Pausar envíos</button>{% endif %}<button class="danger" name="action" value="stop">Desactivar réplica</button></form>
 <p>Desactivar o volver a configurar descarta la cola anterior. No borra datos de {{ name }}.</p>{% endif %}
 <form action="/replicas/preview" method="post"><input type="hidden" name="service" value="{{ key }}">

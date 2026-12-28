@@ -597,36 +597,66 @@ pub(super) struct RemapQuery {
     saved: Option<String>,
     removed: Option<String>,
 }
+
 #[derive(Default)]
 pub(super) struct RemapView {
     pub service: String,
-    pub groups: Vec<RemapGroup>,
+    pub target_name: String,
+    pub titles: Vec<RemapTitle>,
+    pub total_groups: usize,
+    pub total_items: usize,
     pub active_source: String,
     pub active_kind: String,
     pub active_season: i64,
-    pub active_label: String,
+    pub active_title: String,
+    pub active_season_label: String,
+    pub active_count_label: String,
+    pub active_tone: u8,
+    pub active_initials: String,
     pub has_season: bool,
     pub query: String,
     pub candidates: Vec<RemapCandidate>,
     pub default_target_season: String,
     pub error: String,
+    pub chosen_active: bool,
+    pub chosen_meta: String,
+    pub chosen_title: String,
+    pub chosen_year: i64,
+    pub chosen_year_label: String,
+    pub chosen_tone: u8,
+    pub chosen_initials: String,
 }
+
 #[derive(Default)]
-pub(super) struct RemapGroup {
+pub(super) struct RemapTitle {
+    pub kind: String,
+    pub title: String,
+    pub year_label: String,
+    pub tone: u8,
+    pub initials: String,
+    pub seasons: Vec<RemapSeason>,
+}
+
+#[derive(Default)]
+pub(super) struct RemapSeason {
     pub source: String,
     pub kind: String,
     pub season: i64,
-    pub title: String,
     pub label: String,
-    pub count: usize,
+    pub count_label: String,
     pub mapped: String,
 }
+
 #[derive(Default)]
 pub(super) struct RemapCandidate {
     pub title: String,
     pub year: i64,
+    pub year_label: String,
     pub meta: String,
+    pub tone: u8,
+    pub initials: String,
 }
+
 #[derive(Deserialize)]
 pub(super) struct RemapForm {
     service: String,
@@ -638,6 +668,7 @@ pub(super) struct RemapForm {
     target_season: Option<i64>,
     target_title: Option<String>,
     target_year: Option<i64>,
+    q: Option<String>,
 }
 
 fn season_label(kind: &str, season: i64) -> String {
@@ -647,6 +678,57 @@ fn season_label(kind: &str, season: i64) -> String {
         format!("Temporada {season}")
     } else {
         "Serie".into()
+    }
+}
+
+fn year_label(year: i64) -> String {
+    if year > 0 {
+        year.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn tone_for(key: &str) -> u8 {
+    let mut hash = 0u32;
+    for byte in key.bytes() {
+        hash = hash.wrapping_mul(31).wrapping_add(u32::from(byte));
+    }
+    (hash % 5) as u8 + 1
+}
+
+fn initials_for(title: &str) -> String {
+    let mut out = String::new();
+    for word in title.split_whitespace() {
+        if let Some(ch) = word.chars().find(|c| c.is_alphanumeric()) {
+            out.extend(ch.to_uppercase());
+            if out.chars().count() == 2 {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        out = title
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+    }
+    if out.is_empty() { "?".into() } else { out }
+}
+
+fn count_label(kind: &str, season: i64, count: usize) -> String {
+    if kind != "movie" && season >= 0 {
+        if count == 1 {
+            "1 episodio rechazado".into()
+        } else {
+            format!("{count} episodios rechazados")
+        }
+    } else if count == 1 {
+        "1 elemento rechazado".into()
+    } else {
+        format!("{count} elementos rechazados")
     }
 }
 
@@ -679,8 +761,12 @@ async fn remap_view(
     user: &auth::User,
     service: &str,
     query: &RemapQuery,
+    search: bool,
 ) -> Result<RemapView> {
-    let p = pair(&*w.app.db.lock().await, user, service)?;
+    let p = {
+        let db = w.app.db.lock().await;
+        pair(&db, user, service)?
+    };
     let binding = p.target.token.clone();
     let (groups, mappings, configured) = {
         let db = w.app.db.lock().await;
@@ -722,6 +808,7 @@ async fn remap_view(
     };
     let mut view = RemapView {
         service: service.into(),
+        target_name: display_name(p.target.service).into(),
         ..Default::default()
     };
     if !configured {
@@ -729,12 +816,14 @@ async fn remap_view(
         return Ok(view);
     }
     let target = remote(w, &binding, p.target.features).await?;
-    let mut titles: HashMap<(String, String), Option<(String, i64)>> = HashMap::new();
+    let mut titles_cache: HashMap<(String, String), Option<(String, i64)>> = HashMap::new();
     let mut keys: Vec<_> = groups.into_iter().collect();
     keys.sort();
+    let mut title_map: std::collections::BTreeMap<(String, String), RemapTitle> =
+        std::collections::BTreeMap::new();
     for ((source, kind, season), count) in keys {
         let title_key = (source.clone(), kind.clone());
-        if !titles.contains_key(&title_key) {
+        if !titles_cache.contains_key(&title_key) {
             let result =
                 tokio::time::timeout(Duration::from_secs(10), target.trakt_meta(&kind, &source))
                     .await;
@@ -745,39 +834,53 @@ async fn remap_view(
                     None
                 }
             };
-            titles.insert(title_key.clone(), value);
+            titles_cache.insert(title_key.clone(), value);
         }
-        let meta = titles.get(&title_key).cloned().flatten();
-        let (title, year) = match meta {
+        let meta = titles_cache.get(&title_key).cloned().flatten();
+        let (title_plain, year) = match meta {
             Some((title, year)) => (title, year),
             None => ("Sin título".to_string(), 0),
         };
         let display = if year > 0 {
-            format!("{title} ({year})")
+            format!("{title_plain} ({year})")
         } else {
-            title.clone()
+            title_plain.clone()
         };
-        let group = RemapGroup {
+        let mapped = mappings
+            .get(&(source.clone(), kind.clone(), season))
+            .or_else(|| mappings.get(&(source.clone(), kind.clone(), -1)))
+            .map(|(meta, title, year)| {
+                if title.is_empty() {
+                    meta.clone()
+                } else if *year > 0 {
+                    format!("{title} ({year})")
+                } else {
+                    title.clone()
+                }
+            })
+            .unwrap_or_default();
+        let s_label = season_label(&kind, season);
+        let c_label = count_label(&kind, season, count);
+        let entry = title_map
+            .entry((source.clone(), kind.clone()))
+            .or_insert_with(|| RemapTitle {
+                kind: kind.clone(),
+                title: display.clone(),
+                year_label: year_label(year),
+                tone: tone_for(&format!("{source}:{kind}")),
+                initials: initials_for(&title_plain),
+                seasons: Vec::new(),
+            });
+        entry.seasons.push(RemapSeason {
             source: source.clone(),
             kind: kind.clone(),
             season,
-            title: display.clone(),
-            label: season_label(&kind, season),
-            count,
-            mapped: mappings
-                .get(&(source.clone(), kind.clone(), season))
-                .or_else(|| mappings.get(&(source.clone(), kind.clone(), -1)))
-                .map(|(meta, title, year)| {
-                    if title.is_empty() {
-                        meta.clone()
-                    } else if *year > 0 {
-                        format!("{title} ({year})")
-                    } else {
-                        title.clone()
-                    }
-                })
-                .unwrap_or_default(),
-        };
+            label: s_label.clone(),
+            count_label: c_label.clone(),
+            mapped,
+        });
+        view.total_groups += 1;
+        view.total_items += count;
         if query.source.as_deref() == Some(source.as_str())
             && query.kind.as_deref() == Some(kind.as_str())
             && query.season.unwrap_or(-1) == season
@@ -785,16 +888,20 @@ async fn remap_view(
             view.active_source = source.clone();
             view.active_kind = kind.clone();
             view.active_season = season;
+            view.active_title = display.clone();
+            view.active_season_label = s_label;
+            view.active_count_label = c_label;
+            view.active_tone = entry.tone;
+            view.active_initials = entry.initials.clone();
             view.has_season = season >= 0;
-            view.active_label = format!("{} · {}", display, group.label);
             view.default_target_season = if season >= 0 {
                 season.to_string()
             } else {
                 "-1".into()
             };
             let typed = query.q.as_deref().unwrap_or_default().trim();
-            let search = if typed.is_empty() {
-                titles
+            let search_query = if typed.is_empty() {
+                titles_cache
                     .get(&(source.clone(), kind.clone()))
                     .and_then(Option::as_ref)
                     .map(|(title, _)| title.clone())
@@ -802,15 +909,21 @@ async fn remap_view(
             } else {
                 typed.to_string()
             };
-            view.query = search.clone();
-            if !search.is_empty() {
-                match tokio::time::timeout(Duration::from_secs(10), target.trakt_search(&search))
-                    .await
+            view.query = search_query.clone();
+            if search && !search_query.is_empty() {
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    target.trakt_search(&search_query),
+                )
+                .await
                 {
                     Ok(Ok(candidates)) => {
                         view.candidates = candidates
                             .into_iter()
                             .map(|c| RemapCandidate {
+                                year_label: year_label(c.year),
+                                tone: tone_for(&format!("{}:{}", c.meta, c.title)),
+                                initials: initials_for(&c.title),
                                 title: c.title,
                                 year: c.year,
                                 meta: c.meta,
@@ -823,8 +936,8 @@ async fn remap_view(
                 }
             }
         }
-        view.groups.push(group);
     }
+    view.titles = title_map.into_values().collect();
     if query.source.is_some() && view.active_source.is_empty() {
         view.error = "Ese rechazo ya no está pendiente.".into();
     }
@@ -838,7 +951,7 @@ pub(super) async fn remap_get(
 ) -> Result<Response> {
     let user = w.user(&h).await?;
     let service = query.service.clone().ok_or(BAD)?;
-    let remap = remap_view(&w, &user, &service, &query).await?;
+    let remap = remap_view(&w, &user, &service, &query, true).await?;
     let message = if query.saved.as_deref() == Some("1") {
         "Correspondencia guardada. Reintento programado."
     } else if query.removed.as_deref() == Some("1") {
@@ -846,8 +959,7 @@ pub(super) async fn remap_get(
     } else {
         ""
     };
-    let section = format!("replica-{service}");
-    dashboard_page(&w, user, message, &section, Vec::new(), "", remap).await
+    remap_page(&w, user, message, remap).await
 }
 
 pub(super) async fn remap_post(
@@ -862,7 +974,7 @@ pub(super) async fn remap_post(
     };
     let binding = p.target.token.clone();
     let action = f.action.as_deref().unwrap_or("save");
-    if !matches!(action, "save" | "remove") {
+    if !matches!(action, "choose" | "save" | "remove") {
         return Err(BAD);
     }
     let source = f.source.unwrap_or_default();
@@ -874,6 +986,43 @@ pub(super) async fn remap_post(
         || !(-1..=500).contains(&season)
     {
         return Err(BAD);
+    }
+    if action == "choose" {
+        let target_meta = f.target_meta.unwrap_or_default();
+        if !provider::valid_meta(&target_meta) {
+            return Err(BAD);
+        }
+        let title: String = f
+            .target_title
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        if title.is_empty() {
+            return Err(BAD);
+        }
+        let year = f.target_year.unwrap_or(0).clamp(0, 9999);
+        let query = RemapQuery {
+            service: Some(f.service.clone()),
+            source: Some(source.clone()),
+            kind: Some(kind.clone()),
+            season: Some(season),
+            q: f.q.clone(),
+            saved: None,
+            removed: None,
+        };
+        let mut remap = remap_view(&w, &user, &f.service, &query, false).await?;
+        if !remap.active_source.is_empty() {
+            remap.chosen_active = true;
+            remap.chosen_meta = target_meta.clone();
+            remap.chosen_title = title.clone();
+            remap.chosen_year = year;
+            remap.chosen_year_label = year_label(year);
+            remap.chosen_tone = tone_for(&format!("{target_meta}:{title}"));
+            remap.chosen_initials = initials_for(&title);
+        }
+        return remap_page(&w, user, "", remap).await;
     }
     let (target_meta, target_season, title, year) = if action == "save" {
         let target_meta = f.target_meta.unwrap_or_default();
@@ -925,7 +1074,18 @@ pub(super) async fn remap_post(
         }
     };
     if !pending {
-        return dashboard(&w, user, "Ese rechazo ya no está pendiente.").await;
+        return remap_page(
+            &w,
+            user,
+            "",
+            RemapView {
+                service: f.service.clone(),
+                error: "Ese rechazo ya no está pendiente.".into(),
+                target_name: display_name(p.target.service).into(),
+                ..Default::default()
+            },
+        )
+        .await;
     }
     let mut db = w.app.db.lock().await;
     let tx = db.transaction().map_err(|_| INTERNAL)?;

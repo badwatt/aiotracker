@@ -554,6 +554,21 @@ async fn dashboard_codes(
     )
     .await
 }
+async fn remap_page(
+    w: &Web,
+    user: auth::User,
+    message: &str,
+    remap: replicas::RemapView,
+) -> Result<Response> {
+    let mut page = w.page("remap");
+    page.admin = user.email == w.admin;
+    page.email = user.email.clone();
+    page.verified = user.verified;
+    page.message = message.into();
+    page.section = "remap".into();
+    page.remap = remap;
+    page.html()
+}
 async fn dashboard_page(
     w: &Web,
     user: auth::User,
