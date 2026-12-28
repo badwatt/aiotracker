@@ -462,7 +462,11 @@ async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
         Err(StatusCode::UNAUTHORIZED) => return Ok(Redirect::to("/login").into_response()),
         Err(e) => return Err(e),
     };
-    dashboard(&w, user, "").await
+    let message: Option<String> = w.app.db.lock().await.query_row(
+        "DELETE FROM sync_results WHERE session=? RETURNING CASE WHEN expires>unixepoch() THEN message ELSE '' END",
+        [&user.session], |row| row.get(0),
+    ).optional().map_err(|_| INTERNAL)?;
+    dashboard(&w, user, message.as_deref().unwrap_or_default()).await
 }
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
     dashboard_page(w, user, message, "inicio", Vec::new()).await
@@ -1022,6 +1026,9 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
         }
     }
     let sync_message = match aiostreams_config() {
+        _ if matches!(provider, Err(StatusCode::NOT_FOUND)) => {
+            "Conecta un tracker antes de sincronizar.".to_string()
+        }
         None => "AIOStreams no está configurado en el servidor (AIOSTREAMS_URL y AIOSTREAMS_AUTH)."
             .to_string(),
         Some(config) => match tokio::time::timeout(
@@ -1042,7 +1049,16 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
             error.as_u16()
         ),
     };
-    dashboard_section(&w, user, &message, "inicio").await
+    // Redirect after POST so refreshing the result never repeats the sync.
+    let db = w.app.db.lock().await;
+    db.execute("DELETE FROM sync_results WHERE expires<=unixepoch()", [])
+        .map_err(|_| INTERNAL)?;
+    db.execute(
+        "INSERT OR REPLACE INTO sync_results(session,message,expires) VALUES(?,?,unixepoch()+60)",
+        params![user.session, message],
+    )
+    .map_err(|_| INTERNAL)?;
+    Ok(Redirect::to("/").into_response())
 }
 
 #[derive(Deserialize, Default)]

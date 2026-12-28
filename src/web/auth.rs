@@ -72,6 +72,7 @@ pub(super) async fn init(
         let db = app.db.lock().await;
         db.execute_batch("CREATE TABLE IF NOT EXISTS logins(access TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,password TEXT,verified INTEGER NOT NULL DEFAULT 0,admin INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access TEXT NOT NULL,expires INTEGER NOT NULL);
+        CREATE TEMP TABLE IF NOT EXISTS sync_results(session TEXT PRIMARY KEY,message TEXT NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS links(email TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,purpose TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,count INTEGER NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS email_changes(session TEXT PRIMARY KEY,email TEXT NOT NULL,code TEXT NOT NULL,expires INTEGER NOT NULL);

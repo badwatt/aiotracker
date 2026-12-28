@@ -395,6 +395,53 @@ async fn active_sessions_can_be_revoked_without_closing_current() {
 }
 
 #[tokio::test]
+async fn manual_sync_redirects_to_home_and_shows_result_once_per_session() {
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let base = "https://tracker.example";
+    let site = listen(
+        router(
+            app,
+            ADMIN_EMAIL.into(),
+            ADMIN_PASSWORD.into(),
+            base.into(),
+            false,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let other = cookie_pair(&login(&http, &site, base, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let response = http
+        .post(format!("{site}/sync-now"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["location"], "/");
+    for (session, show_result) in [(&other, false), (&cookie, true), (&cookie, false)] {
+        let html = http
+            .get(&site)
+            .header("cookie", session)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            html.contains("No se pudo actualizar el proveedor"),
+            show_result
+        );
+    }
+}
+
+#[tokio::test]
 async fn dashboard_shows_sync_status_activity_capabilities_and_admin_diagnostics() {
     let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
     let base = "https://tracker.example";
