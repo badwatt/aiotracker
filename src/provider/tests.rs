@@ -245,13 +245,28 @@ async fn simkl_distinguishes_write_lock_throttle_and_daily_quota() {
 async fn simkl_catalog_search_and_mapping_ids() {
     let stub = Router::new().fallback(any(|uri: Uri| async move {
         match uri.path() {
-            "/search/id" => Json(json!([
-                {"type":"movie","title":"Película","year":2020,"ids":{"simkl":1}},
-                {"type":"tv","title":"Origen","year":2022,"ids":{"simkl":2}}
-            ])),
+            "/search/id" => {
+                let query = uri.query().unwrap_or_default();
+                if query.contains("tmdb=") {
+                    if query.contains("type=show") {
+                        Json(json!([
+                            {"type":"tv","title":"Origen","year":2022,"poster":"20/abc","ids":{"simkl":2}}
+                        ]))
+                    } else {
+                        Json(json!([
+                            {"type":"movie","title":"Película","year":2020,"ids":{"simkl":1}}
+                        ]))
+                    }
+                } else {
+                    Json(json!([
+                        {"type":"movie","title":"Película","year":2020,"ids":{"simkl":1}},
+                        {"type":"tv","title":"Origen","year":2022,"ids":{"simkl":2}}
+                    ]))
+                }
+            }
             "/search/all" | "/search/movie" => Json(json!([
                 {"title":"Peli","year":2021,"endpoint_type":"movies","ids":{"simkl_id":10}},
-                {"title":"Destino","year":2024,"endpoint_type":"tv","ids":{"simkl_id":20,"slug":"destino"}},
+                {"title":"Destino","year":2024,"endpoint_type":"tv","poster":"21/xyz","ids":{"simkl_id":20,"slug":"destino","tmdb":"42"}},
                 {"title":"Anime","year":2023,"endpoint_type":"anime","ids":{"simkl_id":30,"slug":"anime"}}
             ])),
             path => panic!("unexpected request {path}"),
@@ -272,14 +287,20 @@ async fn simkl_catalog_search_and_mapping_ids() {
     .unwrap();
     remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
     let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let origin = remote.match_meta("series", "tt1").await.unwrap().unwrap();
+    assert_eq!((origin.title.as_str(), origin.year), ("Origen", 2022));
+    let tmdb_show = remote
+        .match_meta("series", "tmdb:123")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tmdb_show.title, "Origen");
     assert_eq!(
-        remote.match_meta("series", "tt1").await.unwrap(),
-        Some(("Origen".into(), 2022))
+        tmdb_show.poster.as_deref(),
+        Some("https://simkl.in/posters/20/abc_m.webp")
     );
-    assert_eq!(
-        remote.match_meta("movie", "tt1").await.unwrap(),
-        Some(("Película".into(), 2020))
-    );
+    let movie = remote.match_meta("movie", "tt1").await.unwrap().unwrap();
+    assert_eq!((movie.title.as_str(), movie.year), ("Película", 2020));
     let series = remote.match_search("series", "Destino").await.unwrap();
     assert_eq!(series.len(), 2);
     assert_eq!(
@@ -290,6 +311,11 @@ async fn simkl_catalog_search_and_mapping_ids() {
         (series[1].title.as_str(), series[1].meta.as_str()),
         ("Anime", "simkl:30")
     );
+    assert_eq!(
+        series[0].poster.as_deref(),
+        Some("https://simkl.in/posters/21/xyz_m.webp")
+    );
+    assert_eq!(series[0].tmdb, Some(42));
     let movies = remote.match_search("movie", "Destino").await.unwrap();
     assert_eq!(movies.len(), 1);
     assert_eq!(movies[0].meta, "simkl:10");

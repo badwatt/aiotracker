@@ -432,7 +432,7 @@ async fn new_only_baseline_and_filtered_activity_survive_rejections() {
 async fn remap_unmatched_episodes_through_provider_search() {
     let target = listen(Router::new().fallback(any(|uri: Uri| async move {
         match uri.path() {
-            "/shows/tt1" => Json(json!({"title":"Origen","year":2020})),
+            "/shows/tt1" => Json(json!({"title":"Origen","year":2020,"ids":{"tmdb":42}})),
             "/shows/999/seasons" => Json(json!([
                 {"number":1,"episodes":[{"number":1},{"number":2}]},
                 {"number":2,"episodes":[]}
@@ -461,10 +461,10 @@ async fn remap_unmatched_episodes_through_provider_search() {
     let simkl_origin = listen(Router::new().fallback(any(|uri: Uri| async move {
         match uri.path() {
             "/search/id" => Json(json!([
-                {"type":"tv","title":"Origen","year":2020,"ids":{"simkl":5}}
+                {"type":"tv","title":"Origen","year":2020,"poster":"20/abc","ids":{"simkl":5}}
             ])),
             "/search/all" => Json(json!([
-                {"title":"Destino","year":2024,"endpoint_type":"tv","ids":{"simkl_id":123,"slug":"destino"}},
+                {"title":"Destino","year":2024,"endpoint_type":"tv","poster":"21/xyz","ids":{"simkl_id":123,"slug":"destino"}},
                 {"title":"Peli","year":2021,"endpoint_type":"movies","ids":{"simkl_id":99}}
             ])),
             path => panic!("unexpected request {path}"),
@@ -743,6 +743,8 @@ async fn remap_unmatched_episodes_through_provider_search() {
             && html.contains("Temporada 2")
             && html.contains("Réplica de MDBList")
             && html.contains("Elegir ficha")
+            && html.contains("/poster?kind=series")
+            && html.contains("tmdb=42")
     );
     let html = get("/replicas/remap?service=mdblist&source=tt1&kind=series&season=2&q=Destino")
         .send()
@@ -756,6 +758,8 @@ async fn remap_unmatched_episodes_through_provider_search() {
             && html.contains("2024")
             && html.contains("name=\"target_meta\" value=\"tmdb:99\"")
             && html.contains("2 resultados en MDBList")
+            && html.contains("/poster?kind=series")
+            && html.contains("tmdb=99")
     );
     let chosen = post("/replicas/remap")
         .form(&[
@@ -831,6 +835,7 @@ async fn remap_unmatched_episodes_through_provider_search() {
             && html.contains("Temporada 2")
             && html.contains("Réplica de Simkl")
             && html.contains("Elegir ficha")
+            && html.contains("/art?url=")
     );
     let html = get("/replicas/remap?service=simkl&source=tt1&kind=series&season=2&q=Destino")
         .send()
@@ -844,6 +849,7 @@ async fn remap_unmatched_episodes_through_provider_search() {
             && html.contains("2024")
             && html.contains("name=\"target_meta\" value=\"simkl:123\"")
             && html.contains("1 resultado en Simkl")
+            && html.contains("/art?url=")
             && !html.contains("Peli")
     );
     let chosen = post("/replicas/remap")
@@ -904,6 +910,23 @@ async fn remap_unmatched_episodes_through_provider_search() {
         .unwrap();
     assert_eq!(due, 0);
     assert!(error.is_none());
+    drop(db);
+    assert_eq!(
+        get("/art?url=https%3A%2F%2Fexample.com%2Fa.png")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        get("/poster?kind=series&tmdb=0")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
 }
 
 #[tokio::test]

@@ -396,6 +396,8 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/favicon.svg", get(favicon_svg))
         .route("/favicon.ico", get(favicon_ico))
         .route("/icons/{name}", get(provider_icon))
+        .route("/art", get(replicas::artwork))
+        .route("/poster", get(replicas::poster))
         .route("/sync", post(save_sync))
         .route("/oauth/start", post(start))
         .route("/oauth/callback/{service}", get(callback));

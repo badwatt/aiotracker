@@ -647,6 +647,7 @@ pub(super) struct RemapView {
     pub active_count_label: String,
     pub active_tone: u8,
     pub active_initials: String,
+    pub active_poster: String,
     pub has_season: bool,
     pub query: String,
     pub candidates: Vec<RemapCandidate>,
@@ -663,6 +664,7 @@ pub(super) struct RemapView {
     pub chosen_year_label: String,
     pub chosen_tone: u8,
     pub chosen_initials: String,
+    pub chosen_poster: String,
 }
 
 #[derive(Default)]
@@ -672,6 +674,7 @@ pub(super) struct RemapTitle {
     pub year_label: String,
     pub tone: u8,
     pub initials: String,
+    pub poster: String,
     pub seasons: Vec<RemapSeason>,
 }
 
@@ -694,6 +697,7 @@ pub(super) struct RemapCandidate {
     pub trakt: i64,
     pub tone: u8,
     pub initials: String,
+    pub poster: String,
 }
 
 #[derive(Default)]
@@ -712,6 +716,7 @@ pub(super) struct RemapForm {
     season: Option<i64>,
     target_meta: Option<String>,
     target_trakt: Option<i64>,
+    target_poster: Option<String>,
     target_season: Option<i64>,
     target_title: Option<String>,
     target_year: Option<i64>,
@@ -803,6 +808,46 @@ fn rejected_groups(
     Ok(groups)
 }
 
+fn allowed_art_url(raw: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    matches!(url.host_str(), Some("image.tmdb.org" | "simkl.in")).then_some(url)
+}
+
+fn artwork_proxy(url: &str) -> Option<String> {
+    allowed_art_url(url)?;
+    let mut proxy = reqwest::Url::parse("https://aiotracker.local/art").ok()?;
+    proxy.query_pairs_mut().append_pair("url", url);
+    Some(format!("/art?{}", proxy.query()?))
+}
+
+fn poster_link(
+    kind: &str,
+    direct: Option<String>,
+    tmdb: Option<u64>,
+    mdblist_available: bool,
+) -> String {
+    if let Some(proxy) = direct.as_deref().and_then(artwork_proxy) {
+        return proxy;
+    }
+    if mdblist_available
+        && let Some(tmdb) = tmdb
+        && tmdb > 0
+    {
+        return format!(
+            "/poster?kind={}&tmdb={tmdb}",
+            if kind == "movie" { "movie" } else { "series" }
+        );
+    }
+    String::new()
+}
+
 async fn fallback_meta(
     w: &Web,
     access: &str,
@@ -810,7 +855,7 @@ async fn fallback_meta(
     features: Features,
     kind: &str,
     source: &str,
-) -> Option<(String, i64)> {
+) -> Option<provider::MetaInfo> {
     let bindings: Vec<String> = {
         let db = w.app.db.lock().await;
         let Ok(mut stmt) = db.prepare(
@@ -849,7 +894,7 @@ async fn remap_view(
         pair(&db, user, service)?
     };
     let binding = p.target.token.clone();
-    let (groups, mappings, configured) = {
+    let (groups, mappings, configured, mdblist_available) = {
         let db = w.app.db.lock().await;
         let configured: bool = db
             .query_row(
@@ -858,6 +903,14 @@ async fn remap_view(
                 |r| r.get(0),
             )
             .map_err(|_| INTERNAL)?;
+        let mdblist_available = p.target.service == provider::Service::Mdblist
+            || db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM connections WHERE access=? AND service='mdblist')",
+                    [&user.access],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|_| INTERNAL)?;
         let groups = rejected_groups(&db, &binding)?;
         let mut q = db
             .prepare(
@@ -886,7 +939,7 @@ async fn remap_view(
             let (key, value) = row.map_err(|_| INTERNAL)?;
             mappings.insert(key, value);
         }
-        (groups, mappings, configured)
+        (groups, mappings, configured, mdblist_available)
     };
     let mut view = RemapView {
         service: service.into(),
@@ -898,7 +951,7 @@ async fn remap_view(
         return Ok(view);
     }
     let target = remote(w, &binding, p.target.features).await?;
-    let mut titles_cache: HashMap<(String, String), Option<(String, i64)>> = HashMap::new();
+    let mut titles_cache: HashMap<(String, String), (String, i64, String)> = HashMap::new();
     let mut keys: Vec<_> = groups.into_iter().collect();
     keys.sort();
     let mut title_map: std::collections::BTreeMap<(String, String), RemapTitle> =
@@ -928,12 +981,18 @@ async fn remap_view(
                     fallback
                 }
             };
-            titles_cache.insert(title_key.clone(), value);
+            let (title_plain, year, poster) = match value {
+                Some(info) => (
+                    info.title,
+                    info.year,
+                    poster_link(&kind, info.poster, info.tmdb, mdblist_available),
+                ),
+                None => ("Título no reconocido".to_string(), 0, String::new()),
+            };
+            titles_cache.insert(title_key.clone(), (title_plain, year, poster));
         }
-        let meta = titles_cache.get(&title_key).cloned().flatten();
-        let (title_plain, year) = match meta {
-            Some((title, year)) => (title, year),
-            None => ("Título no reconocido".to_string(), 0),
+        let Some((title_plain, year, poster)) = titles_cache.get(&title_key).cloned() else {
+            return Err(INTERNAL);
         };
         let display = if year > 0 {
             format!("{title_plain} ({year})")
@@ -968,6 +1027,7 @@ async fn remap_view(
                 year_label: year_label(year),
                 tone: tone_for(&format!("{source}:{kind}")),
                 initials: initials_for(&title_plain),
+                poster: poster.clone(),
                 seasons: Vec::new(),
             });
         entry.seasons.push(RemapSeason {
@@ -992,14 +1052,14 @@ async fn remap_view(
             view.active_count_label = c_label;
             view.active_tone = entry.tone;
             view.active_initials = entry.initials.clone();
+            view.active_poster = poster;
             view.has_season = season >= 0;
             view.default_target_season = if season >= 0 { "1".into() } else { "-1".into() };
             let typed = query.q.as_deref().unwrap_or_default().trim();
             let search_query = if typed.is_empty() {
                 titles_cache
                     .get(&(source.clone(), kind.clone()))
-                    .and_then(Option::as_ref)
-                    .map(|(title, _)| title.clone())
+                    .map(|(title, _, _)| title.clone())
                     .unwrap_or_default()
             } else {
                 typed.to_string()
@@ -1023,6 +1083,7 @@ async fn remap_view(
                                 year: c.year,
                                 meta: c.meta,
                                 trakt: c.trakt,
+                                poster: poster_link(&kind, c.poster, c.tmdb, mdblist_available),
                             })
                             .collect();
                     }
@@ -1041,6 +1102,126 @@ async fn remap_view(
         view.error = "Ese rechazo ya no está pendiente.".into();
     }
     Ok(view)
+}
+
+fn empty_artwork() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml")],
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>",
+    )
+        .into_response()
+}
+
+async fn image_response(w: &Web, url: reqwest::Url) -> Result<Response> {
+    let res = w
+        .http
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+    if !res.status().is_success() {
+        return Ok(empty_artwork());
+    }
+    let content_type = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    if !content_type.starts_with("image/")
+        || res.content_length().is_some_and(|n| n > 5 * 1024 * 1024)
+    {
+        return Ok(empty_artwork());
+    }
+    let bytes = res.bytes().await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+    if bytes.len() > 5 * 1024 * 1024 {
+        return Ok(empty_artwork());
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "private, max-age=86400".into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct ArtQuery {
+    url: String,
+}
+
+pub(super) async fn artwork(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    Query(query): Query<ArtQuery>,
+) -> Result<Response> {
+    w.user(&h).await?;
+    let Some(url) = allowed_art_url(&query.url) else {
+        return Err(BAD);
+    };
+    image_response(&w, url).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct PosterQuery {
+    kind: String,
+    tmdb: u64,
+}
+
+pub(super) async fn poster(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    Query(query): Query<PosterQuery>,
+) -> Result<Response> {
+    let user = w.user(&h).await?;
+    if !matches!(query.kind.as_str(), "series" | "movie")
+        || query.tmdb == 0
+        || query.tmdb > 1_000_000_000
+    {
+        return Err(BAD);
+    }
+    let binding: Option<String> = {
+        let db = w.app.db.lock().await;
+        db.query_row(
+            "SELECT binding FROM connections WHERE access=? AND service='mdblist' LIMIT 1",
+            [&user.access],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| INTERNAL)?
+    };
+    let Some(binding) = binding else {
+        return Ok(empty_artwork());
+    };
+    let Ok(mdblist) = remote(
+        &w,
+        &binding,
+        Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    )
+    .await
+    else {
+        return Ok(empty_artwork());
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        mdblist.match_poster(&query.kind, Some(query.tmdb)),
+    )
+    .await;
+    let Some(url) = result.ok().and_then(|r| r.ok()).flatten() else {
+        return Ok(empty_artwork());
+    };
+    let Some(url) = allowed_art_url(&url) else {
+        return Ok(empty_artwork());
+    };
+    image_response(&w, url).await
 }
 
 pub(super) async fn remap_get(
@@ -1124,6 +1305,12 @@ pub(super) async fn remap_post(
             remap.chosen_year_label = year_label(year);
             remap.chosen_tone = tone_for(&format!("{target_meta}:{title}"));
             remap.chosen_initials = initials_for(&title);
+            let poster = f.target_poster.unwrap_or_default();
+            if (poster.starts_with("/poster?") || poster.starts_with("/art?"))
+                && poster.len() <= 4096
+            {
+                remap.chosen_poster = poster;
+            }
             if season >= 0 {
                 let target = remote(&w, &p.target.token, p.target.features).await?;
                 match tokio::time::timeout(

@@ -277,7 +277,8 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .remap-facts{display:flex;flex-wrap:wrap;gap:8px;margin:-8px 0 20px}
 .remap-facts span{font-size:12px;font-weight:650;color:#d7e6d8;background:#ffffff0f;border:1px solid #ffffff12;border-radius:20px;padding:7px 12px}
 .remap-alert{background:#382b1d;border:1px solid #5b4328;color:#ffd8a3;border-radius:12px;padding:12px 14px;font-size:13px;margin:0 0 18px}
-.cover{width:112px;height:112px;border-radius:14px;display:grid;place-items:center;flex:none;color:#0c190f;font-weight:850;font-size:38px;letter-spacing:-.08em;box-shadow:0 12px 28px #0007,inset 0 0 0 1px #ffffff26;overflow:hidden;line-height:1}
+.cover{width:112px;height:112px;border-radius:14px;display:grid;place-items:center;flex:none;color:#0c190f;font-weight:850;font-size:38px;letter-spacing:-.08em;box-shadow:0 12px 28px #0007,inset 0 0 0 1px #ffffff26;overflow:hidden;line-height:1;background-color:#1c3024}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
 .cover span{transform:translateY(-1px)}
 .cover.small{width:54px;height:54px;border-radius:9px;font-size:19px;box-shadow:none}
 .tone-1{background:linear-gradient(135deg,#d4ff9a,#4da26a)}
@@ -506,13 +507,13 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 {% if remap.chosen_active %}
 <section class="remap-flow" aria-labelledby="remap-title">
 <a class="remap-back" href="/replicas/remap?service={{ remap.service }}">← Volver a rechazados</a>
-<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div>
+<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true">{% if !remap.active_poster.is_empty() %}<img src="{{ remap.active_poster }}" alt="" loading="lazy">{% else %}<span>{{ remap.active_initials }}</span>{% endif %}</div>
 <div><p class="remap-kicker">Confirmar correspondencia</p><h1 id="remap-title">¿Es la ficha correcta?</h1><p class="remap-lede">Se enviarán solo los cambios de este grupo a la ficha de destino y se reintentarán ahora.</p></div></header>
 {% if !remap.error.is_empty() %}<div class="remap-alert" role="alert">{{ remap.error }}</div>{% endif %}
 <div class="remap-match">
-<div class="match-card"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div><small>Origen</small><strong>{{ remap.active_title }}</strong><span>{{ remap.active_season_label }} · {{ remap.active_count_label }}</span></div>
+<div class="match-card"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true">{% if !remap.active_poster.is_empty() %}<img src="{{ remap.active_poster }}" alt="" loading="lazy">{% else %}<span>{{ remap.active_initials }}</span>{% endif %}</div><small>Origen</small><strong>{{ remap.active_title }}</strong><span>{{ remap.active_season_label }} · {{ remap.active_count_label }}</span></div>
 <div class="match-arrow" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12H19M14 7L19 12L14 17"/></svg></div>
-<div class="match-card match-target"><div class="cover tone-{{ remap.chosen_tone }}" aria-hidden="true"><span>{{ remap.chosen_initials }}</span></div><small>Destino en {{ remap.target_name }}</small><strong>{{ remap.chosen_title }}{% if !remap.chosen_year_label.is_empty() %} ({{ remap.chosen_year_label }}){% endif %}</strong><span>{% if remap.has_season %}Temporada por confirmar{% else %}Elemento completo{% endif %}</span></div>
+<div class="match-card match-target"><div class="cover tone-{{ remap.chosen_tone }}" aria-hidden="true">{% if !remap.chosen_poster.is_empty() %}<img src="{{ remap.chosen_poster }}" alt="" loading="lazy">{% else %}<span>{{ remap.chosen_initials }}</span>{% endif %}</div><small>Destino en {{ remap.target_name }}</small><strong>{{ remap.chosen_title }}{% if !remap.chosen_year_label.is_empty() %} ({{ remap.chosen_year_label }}){% endif %}</strong><span>{% if remap.has_season %}Temporada por confirmar{% else %}Elemento completo{% endif %}</span></div>
 </div>
 <form class="remap-confirm" method="post" action="/replicas/remap" aria-label="Confirmar correspondencia">
 <input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="save"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ remap.chosen_meta }}"><input type="hidden" name="target_title" value="{{ remap.chosen_title }}"><input type="hidden" name="target_year" value="{{ remap.chosen_year }}"><input type="hidden" name="q" value="{{ remap.query }}">
@@ -523,7 +524,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 {% else if !remap.active_source.is_empty() %}
 <section class="remap-flow" aria-labelledby="remap-title">
 <a class="remap-back" href="/replicas/remap?service={{ remap.service }}">← Volver a rechazados</a>
-<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true"><span>{{ remap.active_initials }}</span></div>
+<header class="remap-flow-head"><div class="cover tone-{{ remap.active_tone }}" aria-hidden="true">{% if !remap.active_poster.is_empty() %}<img src="{{ remap.active_poster }}" alt="" loading="lazy">{% else %}<span>{{ remap.active_initials }}</span>{% endif %}</div>
 <div><p class="remap-kicker">{{ remap.active_title }}</p><h1 id="remap-title">{{ remap.active_season_label }}</h1><p class="remap-lede">{{ remap.active_count_label }}. Busca la ficha de {{ remap.target_name }} que corresponde a este grupo.</p></div></header>
 {% if !remap.error.is_empty() %}<div class="remap-alert" role="alert">{{ remap.error }}</div>{% endif %}
 <search class="remap-searchbox">
@@ -539,7 +540,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 <p class="remap-results-label">{% if remap.candidates.len() == 1 %}1 resultado{% else %}{{ remap.candidates.len() }} resultados{% endif %} en {{ remap.target_name }}</p>
 <ul class="remap-results" aria-label="Resultados en {{ remap.target_name }}">
 {% for c in remap.candidates %}
-<li><form class="remap-result" method="post" action="/replicas/remap" aria-label="Elegir {{ c.title }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="choose"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_trakt" value="{{ c.trakt }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><input type="hidden" name="q" value="{{ remap.query }}"><div class="cover small tone-{{ c.tone }}" aria-hidden="true"><span>{{ c.initials }}</span></div><div class="result-copy"><strong>{{ c.title }}</strong>{% if !c.year_label.is_empty() %}<small>{{ c.year_label }}</small>{% endif %}</div><button type="submit" class="compact">Elegir</button></form></li>
+<li><form class="remap-result" method="post" action="/replicas/remap" aria-label="Elegir {{ c.title }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="choose"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_trakt" value="{{ c.trakt }}"><input type="hidden" name="target_poster" value="{{ c.poster }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><input type="hidden" name="q" value="{{ remap.query }}"><div class="cover small tone-{{ c.tone }}" aria-hidden="true">{% if !c.poster.is_empty() %}<img src="{{ c.poster }}" alt="" loading="lazy">{% else %}<span>{{ c.initials }}</span>{% endif %}</div><div class="result-copy"><strong>{{ c.title }}</strong>{% if !c.year_label.is_empty() %}<small>{{ c.year_label }}</small>{% endif %}</div><button type="submit" class="compact">Elegir</button></form></li>
 {% endfor %}
 </ul>
 {% endif %}
@@ -556,7 +557,7 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 <div class="remap-titles">
 {% for t in remap.titles %}
 <article class="remap-title">
-<header class="remap-title-head"><div class="cover tone-{{ t.tone }}" aria-hidden="true"><span>{{ t.initials }}</span></div><div><p class="remap-kicker">{% if t.kind == "movie" %}Película{% else %}Serie{% endif %}{% if !t.year_label.is_empty() %} · {{ t.year_label }}{% endif %}</p><h2>{{ t.title }}</h2><p class="remap-title-sub">{{ t.seasons.len() }} {% if t.seasons.len() == 1 %}grupo pendiente{% else %}grupos pendientes{% endif %}</p>{% if t.title.as_str() == "Título no reconocido" %}<p class="remap-hint">El proveedor no reconoce este título. Búscalo por su nombre al elegir la ficha.</p>{% endif %}</div></header>
+<header class="remap-title-head"><div class="cover tone-{{ t.tone }}" aria-hidden="true">{% if !t.poster.is_empty() %}<img src="{{ t.poster }}" alt="" loading="lazy">{% else %}<span>{{ t.initials }}</span>{% endif %}</div><div><p class="remap-kicker">{% if t.kind == "movie" %}Película{% else %}Serie{% endif %}{% if !t.year_label.is_empty() %} · {{ t.year_label }}{% endif %}</p><h2>{{ t.title }}</h2><p class="remap-title-sub">{{ t.seasons.len() }} {% if t.seasons.len() == 1 %}grupo pendiente{% else %}grupos pendientes{% endif %}</p>{% if t.title.as_str() == "Título no reconocido" %}<p class="remap-hint">El proveedor no reconoce este título. Búscalo por su nombre al elegir la ficha.</p>{% endif %}</div></header>
 <ol class="season-list">
 {% for s in t.seasons %}
 <li class="season-row{% if !s.mapped.is_empty() %} is-mapped{% endif %}">

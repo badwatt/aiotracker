@@ -386,6 +386,32 @@ pub(crate) struct MatchCandidate {
     pub year: i64,
     pub meta: String,
     pub trakt: i64,
+    pub tmdb: Option<u64>,
+    pub poster: Option<String>,
+}
+#[derive(Clone)]
+pub(crate) struct MetaInfo {
+    pub title: String,
+    pub year: i64,
+    pub poster: Option<String>,
+    pub tmdb: Option<u64>,
+}
+fn number_id(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|n| *n > 0)
+}
+fn simkl_poster(item: &Value) -> Option<String> {
+    let path = item["poster"].as_str()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    if path.starts_with("https://") {
+        Some(path.into())
+    } else {
+        Some(format!("https://simkl.in/posters/{path}_m.webp"))
+    }
 }
 impl Tracker for Remote {
     fn name(&self) -> &str {
@@ -466,20 +492,61 @@ impl Tracker for Remote {
 }
 
 impl Remote {
-    pub(crate) async fn trakt_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+    pub(crate) async fn trakt_meta(&self, kind: &str, id: &str) -> Result<Option<MetaInfo>> {
         if self.cfg.service != Trakt || !valid_meta(id) {
             return Ok(None);
         }
-        let path = format!("/{}/{id}", if kind == "movie" { "movies" } else { "shows" });
-        let req = self.request(&path, None).query(&[("extended", "full")]);
+        let movie = kind == "movie";
+        let (path, search_type) = if valid_imdb(id) {
+            (
+                format!("/{}/{id}", if movie { "movies" } else { "shows" }),
+                None,
+            )
+        } else if let Some((provider, value)) = id.split_once(':') {
+            if !matches!(provider, "tmdb" | "tvdb")
+                || value.is_empty()
+                || value.parse::<u64>().is_err()
+            {
+                return Ok(None);
+            }
+            (
+                format!("/search/{provider}/{value}"),
+                Some(if movie { "movie" } else { "show" }),
+            )
+        } else {
+            return Ok(None);
+        };
+        let req = if let Some(search_type) = search_type {
+            self.request(&path, None).query(&[("type", search_type)])
+        } else {
+            self.request(&path, None).query(&[("extended", "full")])
+        };
         let res = match self.execute(req).await {
             Ok(res) => res,
             Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
             Err(status) => return Err(status),
         };
         let value: Value = res.json().await.map_err(|_| UP)?;
-        let title = value["title"].as_str().unwrap_or_default().trim();
-        Ok((!title.is_empty()).then(|| (title.into(), value["year"].as_i64().unwrap_or(0))))
+        let entity = if search_type.is_some() {
+            let field = if movie { "movie" } else { "show" };
+            let Some(entity) = value
+                .as_array()
+                .and_then(|rows| rows.first())
+                .map(|row| &row[field])
+            else {
+                return Ok(None);
+            };
+            entity.clone()
+        } else {
+            value
+        };
+        let title = entity["title"].as_str().unwrap_or_default().trim();
+        Ok((!title.is_empty()).then(|| MetaInfo {
+            title: title.chars().take(200).collect(),
+            year: entity["year"].as_i64().unwrap_or(0),
+            poster: None,
+            tmdb: number_id(&entity["ids"]["tmdb"]),
+        }))
     }
     pub(crate) async fn trakt_search(&self, query: &str) -> Result<Vec<MatchCandidate>> {
         if self.cfg.service != Trakt {
@@ -515,6 +582,8 @@ impl Remote {
                 year: show["year"].as_i64().unwrap_or(0),
                 meta,
                 trakt,
+                tmdb: number_id(&show["ids"]["tmdb"]),
+                poster: None,
             });
         }
         Ok(result)
@@ -550,7 +619,7 @@ impl Remote {
         result.sort_by_key(|(number, _)| *number);
         Ok(result)
     }
-    pub(crate) async fn match_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+    pub(crate) async fn match_meta(&self, kind: &str, id: &str) -> Result<Option<MetaInfo>> {
         match self.cfg.service {
             Trakt => self.trakt_meta(kind, id).await,
             Mdblist => self.mdblist_meta(kind, id).await,
@@ -558,7 +627,7 @@ impl Remote {
             _ => Ok(None),
         }
     }
-    async fn simkl_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+    async fn simkl_meta(&self, kind: &str, id: &str) -> Result<Option<MetaInfo>> {
         if self.cfg.service != Simkl || id.len() > 200 {
             return Ok(None);
         }
@@ -587,9 +656,12 @@ impl Remote {
         } else {
             return Ok(None);
         };
-        let req = self
+        let mut req = self
             .request("/search/id", None)
             .query(&[(key, value.as_str())]);
+        if key == "tmdb" {
+            req = req.query(&[("type", if kind == "movie" { "movie" } else { "show" })]);
+        }
         let res = match self.execute(req).await {
             Ok(res) => res,
             Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
@@ -607,15 +679,17 @@ impl Remote {
             }
             let title = item["title"].as_str().unwrap_or_default().trim();
             if !title.is_empty() {
-                return Ok(Some((
-                    title.chars().take(200).collect(),
-                    item["year"].as_i64().unwrap_or(0),
-                )));
+                return Ok(Some(MetaInfo {
+                    title: title.chars().take(200).collect(),
+                    year: item["year"].as_i64().unwrap_or(0),
+                    poster: simkl_poster(item),
+                    tmdb: number_id(&item["ids"]["tmdb"]),
+                }));
             }
         }
         Ok(None)
     }
-    async fn mdblist_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+    async fn mdblist_meta(&self, kind: &str, id: &str) -> Result<Option<MetaInfo>> {
         if self.cfg.service != Mdblist || id.len() > 200 {
             return Ok(None);
         }
@@ -635,12 +709,47 @@ impl Remote {
             return Ok(None);
         };
         let title = item["title"].as_str().unwrap_or_default().trim();
-        Ok((!title.is_empty()).then(|| {
-            (
-                title.chars().take(200).collect(),
-                item["year"].as_i64().unwrap_or(0),
-            )
+        if title.is_empty() {
+            return Ok(None);
+        }
+        let tmdb = number_id(&item["ids"]["tmdbid"]).or_else(|| number_id(&item["ids"]["tmdb"]));
+        let poster = match tmdb {
+            Some(tmdb) => self.mdblist_poster(kind, tmdb).await.unwrap_or(None),
+            None => None,
+        };
+        Ok(Some(MetaInfo {
+            title: title.chars().take(200).collect(),
+            year: item["year"].as_i64().unwrap_or(0),
+            poster,
+            tmdb,
         }))
+    }
+    pub(crate) async fn mdblist_poster(&self, kind: &str, tmdb: u64) -> Result<Option<String>> {
+        if self.cfg.service != Mdblist || tmdb == 0 {
+            return Ok(None);
+        }
+        let media = if kind == "movie" { "movie" } else { "show" };
+        let req = self.request(&format!("/tmdb/{media}/{tmdb}"), None);
+        let res = match self.execute(req).await {
+            Ok(res) => res,
+            Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let Some(poster) = value["poster"].as_str().filter(|poster| !poster.is_empty()) else {
+            return Ok(None);
+        };
+        Ok(Some(poster.replace("/t/p/original/", "/t/p/w300/")))
+    }
+    pub(crate) async fn match_poster(
+        &self,
+        kind: &str,
+        tmdb: Option<u64>,
+    ) -> Result<Option<String>> {
+        match (self.cfg.service, tmdb) {
+            (Mdblist, Some(tmdb)) => self.mdblist_poster(kind, tmdb).await,
+            _ => Ok(None),
+        }
     }
     pub(crate) async fn match_search(
         &self,
@@ -698,6 +807,8 @@ impl Remote {
                 year: item["year"].as_i64().unwrap_or(0),
                 meta: format!("simkl:{simkl}"),
                 trakt: 0,
+                tmdb: number_id(&item["ids"]["tmdb"]),
+                poster: simkl_poster(item),
             });
             if result.len() == 10 {
                 break;
@@ -736,6 +847,8 @@ impl Remote {
                 year: item["year"].as_i64().unwrap_or(0),
                 meta,
                 trakt: 0,
+                tmdb: number_id(&item["ids"]["tmdbid"]).or_else(|| number_id(&item["ids"]["tmdb"])),
+                poster: None,
             });
         }
         Ok(result)
