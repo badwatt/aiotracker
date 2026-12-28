@@ -45,8 +45,10 @@ h2{font-size:24px;letter-spacing:-.85px;margin:0 0 10px;font-weight:780}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,4vw,70px);margin-top:22px}
 .services .row{min-height:69px}
 .icon{width:38px;height:38px;background:#1a261f;border-radius:10px;object-fit:cover;overflow:hidden;flex:none}
-.end{font-size:13px;color:var(--l);gap:8px}
-.end button{font-size:13px;padding:8px 17px;border:1px solid #607268;color:#fff;background:none}
+.end{font-size:13px;color:var(--l);gap:8px;flex:none;flex-wrap:nowrap;white-space:nowrap;justify-content:flex-end}
+.end form{margin:0;flex:none}
+.end button{font-size:13px;padding:8px 17px;border:1px solid #607268;color:#fff;background:none;white-space:nowrap;flex:none}
+.services .row>div:not(.end){flex:1;min-width:0}
 .end svg{color:#bdcabf}
 .note{font-size:13px;color:#acbbb1;margin:14px 0;line-height:1.55}
 .services h2{margin-bottom:18px}
@@ -162,7 +164,7 @@ code{display:block;position:relative;background:#111b15;padding:16px;margin-top:
 .diag dd{margin:0;text-align:right;font-weight:600}
 @media(max-width:760px){.status-grid{grid-template-columns:1fr 1fr}.activity-item{grid-template-columns:36px minmax(0,1fr);padding:12px}.activity-when{grid-column:2;text-align:left;white-space:normal;margin-top:-6px}}
 .row{padding:8px 0}
-.title,.actions,.end{flex-wrap:wrap}
+.title,.actions{flex-wrap:wrap}
 .end{justify-content:flex-end}
 .toggle{position:relative}
 .toggle:before{content:"";position:absolute;inset:-9px 0}
