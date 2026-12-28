@@ -315,6 +315,16 @@ pub(crate) fn identifiers(e: &Event) -> Result<Value> {
             ids[key] = json!(n)
         }
     }
+    if ids.as_object().is_none_or(|ids| ids.is_empty())
+        && let Some(n) = e
+            .meta_id
+            .strip_prefix("simkl:")
+            .and_then(|value| value.parse::<u64>().ok())
+            .or_else(|| e.ids.as_ref().and_then(|value| value["simkl"].as_u64()))
+            .filter(|n| *n > 0)
+    {
+        ids["simkl"] = json!(n);
+    }
     if ids.as_object().is_none_or(|ids| ids.is_empty()) {
         return Err(BAD);
     }
@@ -326,7 +336,7 @@ pub(crate) fn valid_imdb(s: &str) -> bool {
 }
 pub(crate) fn valid_meta(s: &str) -> bool {
     valid_imdb(s)
-        || ["tmdb:", "tvdb:"].iter().any(|prefix| {
+        || ["tmdb:", "tvdb:", "simkl:"].iter().any(|prefix| {
             s.strip_prefix(prefix).is_some_and(|n| {
                 !n.is_empty()
                     && n.bytes().all(|b| b.is_ascii_digit())
@@ -544,8 +554,66 @@ impl Remote {
         match self.cfg.service {
             Trakt => self.trakt_meta(kind, id).await,
             Mdblist => self.mdblist_meta(kind, id).await,
+            Simkl => self.simkl_meta(kind, id).await,
             _ => Ok(None),
         }
+    }
+    async fn simkl_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+        if self.cfg.service != Simkl || id.len() > 200 {
+            return Ok(None);
+        }
+        let (key, value) = if valid_imdb(id) {
+            ("imdb", id.to_string())
+        } else if let Some(value) = id
+            .strip_prefix("tmdb:")
+            .or_else(|| id.strip_prefix("tvdb:"))
+            .or_else(|| id.strip_prefix("simkl:"))
+            .filter(|value| {
+                !value.is_empty()
+                    && value.bytes().all(|b| b.is_ascii_digit())
+                    && value.parse::<u64>().is_ok_and(|n| n > 0)
+            })
+        {
+            (
+                if id.starts_with("tmdb:") {
+                    "tmdb"
+                } else if id.starts_with("tvdb:") {
+                    "tvdb"
+                } else {
+                    "simkl"
+                },
+                value.to_string(),
+            )
+        } else {
+            return Ok(None);
+        };
+        let req = self
+            .request("/search/id", None)
+            .query(&[(key, value.as_str())]);
+        let res = match self.execute(req).await {
+            Ok(res) => res,
+            Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        for item in value.as_array().into_iter().flatten() {
+            let matches = if kind == "movie" {
+                item["type"].as_str() == Some("movie")
+            } else {
+                matches!(item["type"].as_str(), Some("tv" | "anime"))
+            };
+            if !matches {
+                continue;
+            }
+            let title = item["title"].as_str().unwrap_or_default().trim();
+            if !title.is_empty() {
+                return Ok(Some((
+                    title.chars().take(200).collect(),
+                    item["year"].as_i64().unwrap_or(0),
+                )));
+            }
+        }
+        Ok(None)
     }
     async fn mdblist_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
         if self.cfg.service != Mdblist || id.len() > 200 {
@@ -582,8 +650,60 @@ impl Remote {
         match self.cfg.service {
             Trakt => self.trakt_search(query).await,
             Mdblist => self.mdblist_search(kind, query).await,
+            Simkl => self.simkl_search(kind, query).await,
             _ => Err(BAD),
         }
+    }
+    async fn simkl_search(&self, kind: &str, query: &str) -> Result<Vec<MatchCandidate>> {
+        if self.cfg.service != Simkl {
+            return Err(BAD);
+        }
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let media = if kind == "movie" { "movie" } else { "all" };
+        let req = self
+            .request(&format!("/search/{media}"), None)
+            .query(&[("q", query), ("limit", "20")]);
+        let res = self.execute(req).await?;
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let mut result = Vec::new();
+        for item in value.as_array().into_iter().flatten() {
+            let endpoint = item["endpoint_type"].as_str().unwrap_or_default();
+            let matches = if kind == "movie" {
+                endpoint == "movies"
+            } else {
+                matches!(endpoint, "tv" | "anime")
+            };
+            if !matches {
+                continue;
+            }
+            let Some(title) = item["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(simkl) = item["ids"]["simkl_id"]
+                .as_u64()
+                .or_else(|| item["ids"]["simkl"].as_u64())
+                .filter(|n| *n > 0)
+            else {
+                continue;
+            };
+            result.push(MatchCandidate {
+                title: title.chars().take(200).collect(),
+                year: item["year"].as_i64().unwrap_or(0),
+                meta: format!("simkl:{simkl}"),
+                trakt: 0,
+            });
+            if result.len() == 10 {
+                break;
+            }
+        }
+        Ok(result)
     }
     async fn mdblist_search(&self, kind: &str, query: &str) -> Result<Vec<MatchCandidate>> {
         if self.cfg.service != Mdblist {

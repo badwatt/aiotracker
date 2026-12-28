@@ -458,6 +458,19 @@ async fn remap_unmatched_episodes_through_provider_search() {
         }
     })))
     .await;
+    let simkl_origin = listen(Router::new().fallback(any(|uri: Uri| async move {
+        match uri.path() {
+            "/search/id" => Json(json!([
+                {"type":"tv","title":"Origen","year":2020,"ids":{"simkl":5}}
+            ])),
+            "/search/all" => Json(json!([
+                {"title":"Destino","year":2024,"endpoint_type":"tv","ids":{"simkl_id":123,"slug":"destino"}},
+                {"title":"Peli","year":2021,"endpoint_type":"movies","ids":{"simkl_id":99}}
+            ])),
+            path => panic!("unexpected request {path}"),
+        }
+    })))
+    .await;
     let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
     let site = listen(
         router(
@@ -510,6 +523,11 @@ async fn remap_unmatched_episodes_through_provider_search() {
             params![key, "wetrakr", "mdblist", "mdblist", json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO replicas(account,source,target,service,features,paused) VALUES(?,?,?,?,?,1)",
+            params![key, "wetrakr", "simkl", "simkl", json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
+        )
+        .unwrap();
         let change = replica::Change {
             initial: true,
             kind: "series".into(),
@@ -536,6 +554,19 @@ async fn remap_unmatched_episodes_through_provider_search() {
             params![mb.key(), serde_json::to_string(&mb).unwrap(), i64::MAX],
         )
         .unwrap();
+        let sk = replica::Change {
+            initial: true,
+            kind: "series".into(),
+            event: serde_json::from_value(
+                json!({"id":"sk","event":"played","at":100,"metaId":"tt1","season":2,"episode":3}),
+            )
+            .unwrap(),
+        };
+        db.execute(
+            "INSERT INTO replica_items(target,item,stamp,value,payload,attempts,due,error) VALUES('simkl',?,100,'present',?,2,?,422)",
+            params![sk.key(), serde_json::to_string(&sk).unwrap(), i64::MAX],
+        )
+        .unwrap();
         manifest
     };
     app.replication
@@ -548,6 +579,11 @@ async fn remap_unmatched_episodes_through_provider_search() {
         .lock()
         .await
         .insert("mdblist".into(), mdblist_origin);
+    app.replication
+        .origins
+        .lock()
+        .await
+        .insert("simkl".into(), simkl_origin);
     let get = |url: &str| http.get(format!("{site}{url}")).header("cookie", &cookie);
     let post = |path: &str| {
         http.post(format!("{site}{path}"))
@@ -774,6 +810,94 @@ async fn remap_unmatched_episodes_through_provider_search() {
     let (due, error): (i64, Option<u16>) = db
         .query_row(
             "SELECT due,error FROM replica_items WHERE target='mdblist'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(due, 0);
+    assert!(error.is_none());
+    drop(db);
+    let dashboard = get("/").send().await.unwrap().text().await.unwrap();
+    assert!(dashboard.contains("href=\"/replicas/remap?service=simkl\""));
+    let html = get("/replicas/remap?service=simkl")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Origen (2020)")
+            && html.contains("Temporada 2")
+            && html.contains("Réplica de Simkl")
+            && html.contains("Elegir ficha")
+    );
+    let html = get("/replicas/remap?service=simkl&source=tt1&kind=series&season=2&q=Destino")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Destino")
+            && html.contains("2024")
+            && html.contains("name=\"target_meta\" value=\"simkl:123\"")
+            && html.contains("1 resultado en Simkl")
+            && !html.contains("Peli")
+    );
+    let chosen = post("/replicas/remap")
+        .form(&[
+            ("service", "simkl"),
+            ("action", "choose"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "simkl:123"),
+            ("target_trakt", "0"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+            ("q", "Destino"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chosen.status(), 200);
+    let html = chosen.text().await.unwrap();
+    assert!(
+        html.contains("¿Es la ficha correcta?")
+            && html.contains("Destino (2024)")
+            && html.contains("Temporada en Destino")
+            && html.contains("inputmode=\"numeric\"")
+    );
+    let saved = post("/replicas/remap")
+        .form(&[
+            ("service", "simkl"),
+            ("action", "save"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "simkl:123"),
+            ("target_season", "1"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 303);
+    let db = app.db.lock().await;
+    let mapping: (String, i64) = db
+        .query_row(
+            "SELECT target_meta,target_season FROM replica_mappings WHERE target='simkl'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(mapping, ("simkl:123".into(), 1));
+    let (due, error): (i64, Option<u16>) = db
+        .query_row(
+            "SELECT due,error FROM replica_items WHERE target='simkl'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

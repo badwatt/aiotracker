@@ -242,6 +242,65 @@ async fn simkl_distinguishes_write_lock_throttle_and_daily_quota() {
 }
 
 #[tokio::test]
+async fn simkl_catalog_search_and_mapping_ids() {
+    let stub = Router::new().fallback(any(|uri: Uri| async move {
+        match uri.path() {
+            "/search/id" => Json(json!([
+                {"type":"movie","title":"Película","year":2020,"ids":{"simkl":1}},
+                {"type":"tv","title":"Origen","year":2022,"ids":{"simkl":2}}
+            ])),
+            "/search/all" | "/search/movie" => Json(json!([
+                {"title":"Peli","year":2021,"endpoint_type":"movies","ids":{"simkl_id":10}},
+                {"title":"Destino","year":2024,"endpoint_type":"tv","ids":{"simkl_id":20,"slug":"destino"}},
+                {"title":"Anime","year":2023,"endpoint_type":"anime","ids":{"simkl_id":30,"slug":"anime"}}
+            ])),
+            path => panic!("unexpected request {path}"),
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Simkl,
+        client_id: "client".into(),
+        token: "secret".into(),
+        features: Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    assert_eq!(
+        remote.match_meta("series", "tt1").await.unwrap(),
+        Some(("Origen".into(), 2022))
+    );
+    assert_eq!(
+        remote.match_meta("movie", "tt1").await.unwrap(),
+        Some(("Película".into(), 2020))
+    );
+    let series = remote.match_search("series", "Destino").await.unwrap();
+    assert_eq!(series.len(), 2);
+    assert_eq!(
+        (series[0].title.as_str(), series[0].meta.as_str()),
+        ("Destino", "simkl:20")
+    );
+    assert_eq!(
+        (series[1].title.as_str(), series[1].meta.as_str()),
+        ("Anime", "simkl:30")
+    );
+    let movies = remote.match_search("movie", "Destino").await.unwrap();
+    assert_eq!(movies.len(), 1);
+    assert_eq!(movies[0].meta, "simkl:10");
+    let event: Event =
+        serde_json::from_value(json!({"id":"a","event":"played","at":123,"metaId":"simkl:20"}))
+            .unwrap();
+    assert_eq!(identifiers(&event).unwrap(), json!({"simkl":20}));
+    server.abort();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {
