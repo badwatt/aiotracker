@@ -71,6 +71,8 @@ struct Page {
     sessions: Vec<(String, String, String, bool)>,
     activity: Vec<(String, String, String, String, bool)>,
     sync_status: Vec<(String, String)>,
+    activity_filter: String,
+    has_replicas: bool,
     totp_enabled: bool,
     totp_pending: bool,
     totp_secret: String,
@@ -472,7 +474,15 @@ async fn provider_icon(Path(name): Path<String>) -> Result<Response> {
     Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
 }
 
-async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
+#[derive(Deserialize)]
+struct ActivityQuery {
+    provider: Option<String>,
+}
+async fn home(
+    State(w): State<Arc<Web>>,
+    h: HeaderMap,
+    Query(query): Query<ActivityQuery>,
+) -> Result<Response> {
     let user = match w.user(&h).await {
         Ok(u) => u,
         Err(StatusCode::UNAUTHORIZED) => return Ok(Redirect::to("/login").into_response()),
@@ -482,10 +492,18 @@ async fn home(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
         "DELETE FROM sync_results WHERE session=? RETURNING CASE WHEN expires>unixepoch() THEN message ELSE '' END",
         [&user.session], |row| row.get(0),
     ).optional().map_err(|_| INTERNAL)?;
-    dashboard(&w, user, message.as_deref().unwrap_or_default()).await
+    dashboard_page(
+        &w,
+        user,
+        message.as_deref().unwrap_or_default(),
+        "inicio",
+        Vec::new(),
+        query.provider.as_deref().unwrap_or_default(),
+    )
+    .await
 }
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
-    dashboard_page(w, user, message, "inicio", Vec::new()).await
+    dashboard_page(w, user, message, "inicio", Vec::new(), "").await
 }
 async fn dashboard_section(
     w: &Web,
@@ -493,7 +511,7 @@ async fn dashboard_section(
     message: &str,
     section: &'static str,
 ) -> Result<Response> {
-    dashboard_page(w, user, message, section, Vec::new()).await
+    dashboard_page(w, user, message, section, Vec::new(), "").await
 }
 async fn dashboard_codes(
     w: &Web,
@@ -501,7 +519,7 @@ async fn dashboard_codes(
     message: &str,
     codes: Vec<String>,
 ) -> Result<Response> {
-    dashboard_page(w, user, message, "cuenta", codes).await
+    dashboard_page(w, user, message, "cuenta", codes, "").await
 }
 async fn dashboard_page(
     w: &Web,
@@ -509,6 +527,7 @@ async fn dashboard_page(
     message: &str,
     section: &'static str,
     codes: Vec<String>,
+    filter: &str,
 ) -> Result<Response> {
     let mut page = w.page("dashboard");
     page.admin = user.email == w.admin;
@@ -594,27 +613,6 @@ async fn dashboard_page(
             "Ninguno".into()
         },
     );
-    if let Ok(mut stmt) = db.prepare(
-        "SELECT kind,detail,datetime(created,'unixepoch') FROM activity WHERE account=? ORDER BY id DESC LIMIT 30",
-    ) && let Ok(rows) = stmt.query_map([&key], |r| {
-        let kind: String = r.get(0)?;
-        let detail: String = r.get(1)?;
-        let when: String = r.get(2)?;
-        let failed = detail.contains("HTTP ")
-            || detail.contains("devolvio")
-            || detail.contains("supero")
-            || detail.contains("rate limit");
-        let label = match kind.as_str() {
-            "pull" => "Lectura",
-            "push" => "Envío",
-            "auth" => "Conexión",
-            "sync" => "Sincronización",
-            _ => "Actividad",
-        };
-        Ok((kind, label.to_string(), detail, when, failed))
-    }) {
-        page.activity = rows.filter_map(|row| row.ok()).collect();
-    }
     if let Ok(mut stmt) = db.prepare(
         "SELECT s.id,COALESCE(sm.user_agent,''),CASE WHEN sm.last_seen IS NOT NULL THEN datetime(sm.last_seen,'unixepoch') ELSE '' END
          FROM sessions s LEFT JOIN session_meta sm ON sm.id=s.id WHERE s.access=? AND s.expires>unixepoch()
@@ -744,6 +742,42 @@ async fn dashboard_page(
                 primary,
             )?,
         ));
+    }
+    page.has_replicas = page.providers.iter().any(|row| row.7.configured);
+    if page.has_replicas
+        && page
+            .providers
+            .iter()
+            .any(|row| row.0 == filter && (row.3 || row.7.configured))
+    {
+        page.activity_filter = filter.to_owned();
+    }
+    if let Ok(mut stmt) = db.prepare(
+        "SELECT kind,detail,datetime(created,'unixepoch'),provider FROM activity WHERE account=?1 AND (?2='' OR provider=?2) ORDER BY id DESC LIMIT 30",
+    ) && let Ok(rows) = stmt.query_map(params![key,page.activity_filter], |r| {
+        let kind: String = r.get(0)?;
+        let detail: String = r.get(1)?;
+        let when: String = r.get(2)?;
+        let failed = detail.starts_with("Elementos rechazados:") || detail.contains("HTTP ")
+            || detail.contains("devolvio")
+            || detail.contains("supero")
+            || detail.contains("rate limit");
+        let label = match kind.as_str() {
+            "pull" => "Lectura",
+            "push" => "Envío",
+            "auth" => "Conexión",
+            "replica" => "Réplica",
+            "sync" => "Sincronización",
+            _ => "Actividad",
+        };
+        let service:String=r.get(3)?;
+        let label=match service.parse::<provider::Service>() {
+            Ok(s)=>format!("{} · {label}",replicas::display_name(s)),
+            Err(_)=>label.to_string(),
+        };
+        Ok((kind, label, detail, when, failed))
+    }) {
+        page.activity = rows.filter_map(|row| row.ok()).collect();
     }
     if page.admin {
         let mut stmt=db.prepare("SELECT name,email FROM users LEFT JOIN logins USING(access) WHERE admin IS NULL OR admin=0 ORDER BY name").map_err(|_|INTERNAL)?;
@@ -1036,6 +1070,11 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
             |r| r.get(0),
         )
         .map_err(|_| INTERNAL)?;
+    let tracker = w.app.account(&manifest).await.ok();
+    let name = tracker
+        .as_ref()
+        .map(|account| account.tracker.name())
+        .unwrap_or("manual");
     let provider = w.app.refresh(&manifest).await;
     match &provider {
         Ok(_) => {
@@ -1043,7 +1082,7 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
                 .record_sync_success(
                     &manifest,
                     "pull",
-                    "manual",
+                    name,
                     "Sincronización manual: proveedor actualizado",
                 )
                 .await;
@@ -1053,7 +1092,7 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
                 .record_sync_error(
                     &manifest,
                     "sync",
-                    "manual",
+                    name,
                     &format!("Sincronización manual: HTTP {}", error.as_u16()),
                 )
                 .await;
@@ -1321,6 +1360,7 @@ async fn notifications(
 #[derive(Deserialize)]
 struct Settings {
     service: String,
+    scope: Option<String>,
     history: Option<String>,
     progress: Option<String>,
     favourites: Option<String>,

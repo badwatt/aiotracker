@@ -210,26 +210,43 @@ pub(crate) fn store(
     Ok(())
 }
 
+struct Destination {
+    target: String,
+    service: String,
+    features: Features,
+    since: i64,
+}
+
 fn destinations(
     db: &Connection,
     account: &str,
     source: &str,
-) -> rusqlite::Result<Vec<(String, String, Features)>> {
+) -> rusqlite::Result<Vec<Destination>> {
     let mut stmt = db.prepare_cached(
-        "SELECT r.target,r.service,r.features FROM replicas r
+        "SELECT r.target,r.service,r.features,r.since FROM replicas r
          JOIN connections c ON c.binding=r.source
          JOIN connections t ON t.binding=r.target AND t.access=c.access AND t.service=r.service
          WHERE r.account=? AND c.service=?",
     )?;
     let rows = stmt.query_map(params![account, source], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get::<_, String>(2)?,
+            row.get(3)?,
+        ))
     })?;
     let mut targets = Vec::new();
     for row in rows {
-        let (target, service, raw) = row?;
+        let (target, service, raw, since) = row?;
         // Never repeat an accepted primary write because one replica is corrupt.
         if let Ok(features) = serde_json::from_str(&raw) {
-            targets.push((target, service, features));
+            targets.push(Destination {
+                target,
+                service,
+                features,
+                since,
+            });
         }
     }
     Ok(targets)
@@ -254,7 +271,16 @@ pub(crate) fn push(
     change.event.id.clear();
     change.event.video_id = None;
     change.event.ids = provider::identifiers(event).ok();
-    for (target, service, features) in targets {
+    for Destination {
+        target,
+        service,
+        features,
+        since,
+    } in targets
+    {
+        if since > 0 && event.at < since {
+            continue;
+        }
         let supported = change.supported(&service, features);
         if !change.enabled(features) || (!supported && !event.event.starts_with("un")) {
             continue;
@@ -291,17 +317,13 @@ pub(crate) async fn observe<T: Tracker>(
     }
     let mut db = app.db.lock().await;
     let tx = db.transaction().map_err(|_| INTERNAL)?;
-    for (target, service, features) in targets {
-        let valid: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM replicas WHERE account=? AND target=?)",
-                params![key, target],
-                |r| r.get(0),
-            )
-            .map_err(|_| INTERNAL)?;
-        if !valid {
-            continue;
-        }
+    for Destination {
+        target,
+        service,
+        features,
+        since,
+    } in destinations(&tx, &key, source).map_err(|_| INTERNAL)?
+    {
         let mut query = tx
             .prepare("SELECT item,stamp,value FROM replica_items WHERE target=?")
             .map_err(|_| INTERNAL)?;
@@ -316,7 +338,9 @@ pub(crate) async fn observe<T: Tracker>(
             .collect::<rusqlite::Result<HashMap<_, _>>>()
             .map_err(|_| INTERNAL)?;
         for (item, change) in &current {
-            if !change.supported(&service, features) {
+            if (change.event.at > 0 && change.event.at < since)
+                || !change.supported(&service, features)
+            {
                 continue;
             }
             if let Some((at, value)) = seen.get(item)

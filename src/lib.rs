@@ -174,6 +174,23 @@ pub struct App<T> {
     notifier: std::sync::RwLock<Option<Arc<notify::Notifier>>>,
     replication: web::replicas::Runtime,
 }
+fn record_activity_row(
+    db: &Connection,
+    account_key: &str,
+    provider: &str,
+    kind: &str,
+    detail: &str,
+) {
+    let _ = db.execute(
+        "INSERT INTO activity(account,provider,kind,detail) VALUES(?,?,?,?)",
+        params![account_key, provider, kind, detail],
+    );
+    let _ = db.execute("DELETE FROM activity WHERE created<unixepoch()-2592000", []);
+    let _ = db.execute(
+            "DELETE FROM activity WHERE account=?1 AND id NOT IN (SELECT id FROM activity WHERE account=?1 ORDER BY id DESC LIMIT 200)",
+            [account_key],
+        );
+}
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
@@ -226,6 +243,18 @@ impl<T: Tracker> App<T> {
             END;",
         )?;
         tx.execute_batch(replica::SCHEMA)?;
+        if !tx.column_exists(None, "replicas", "since")? {
+            tx.execute_batch("ALTER TABLE replicas ADD COLUMN since INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        if !tx.column_exists(None, "activity", "provider")? {
+            tx.execute_batch("ALTER TABLE activity ADD COLUMN provider TEXT NOT NULL DEFAULT '';")?;
+            for provider in ["trakt", "wetrakr", "simkl", "mdblist"] {
+                tx.execute(
+                    "UPDATE activity SET provider=?1 WHERE lower(detail) GLOB ?1||'[: /]*'",
+                    [provider],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(Arc::new(Self {
             replication: Default::default(),
@@ -376,7 +405,8 @@ impl<T: Tracker> App<T> {
             };
             let _ = db.execute(sql, params![key, tracker]);
         }
-        self.record_activity(&key, kind, detail).await;
+        self.record_provider_activity(&key, tracker, kind, detail)
+            .await;
     }
     pub async fn record_sync_error(&self, token: &str, kind: &str, tracker: &str, detail: &str) {
         let key = digest(token);
@@ -388,19 +418,22 @@ impl<T: Tracker> App<T> {
                 params![key, kind, detail, tracker],
             );
         }
-        self.record_activity(&key, kind, detail).await;
+        self.record_provider_activity(&key, tracker, kind, detail)
+            .await;
     }
     pub async fn record_activity(&self, account_key: &str, kind: &str, detail: &str) {
+        self.record_provider_activity(account_key, "", kind, detail)
+            .await;
+    }
+    async fn record_provider_activity(
+        &self,
+        account_key: &str,
+        provider: &str,
+        kind: &str,
+        detail: &str,
+    ) {
         let db = self.db.lock().await;
-        let _ = db.execute(
-            "INSERT INTO activity(account,kind,detail) VALUES(?,?,?)",
-            params![account_key, kind, detail],
-        );
-        let _ = db.execute("DELETE FROM activity WHERE created<unixepoch()-2592000", []);
-        let _ = db.execute(
-            "DELETE FROM activity WHERE account=?1 AND id NOT IN (SELECT id FROM activity WHERE account=?1 ORDER BY id DESC LIMIT 200)",
-            [account_key],
-        );
+        record_activity_row(&db, account_key, provider, kind, detail);
     }
     pub async fn mark_binding_health(&self, binding: &str, state: &str, error: &str) {
         let target: Option<(String, String, String)> = {
@@ -468,7 +501,8 @@ impl<T: Tracker> App<T> {
         };
         if recovered {
             let detail = format!("{service} vuelve a funcionar correctamente.");
-            self.record_activity(account_key, "auth", &detail).await;
+            self.record_provider_activity(account_key, service, "auth", &detail)
+                .await;
             self.dispatch_alert(
                 account_key,
                 "auth",
@@ -479,7 +513,8 @@ impl<T: Tracker> App<T> {
             .await;
         } else {
             let detail = format!("{service}: {error}");
-            self.record_activity(account_key, "auth", &detail).await;
+            self.record_provider_activity(account_key, service, "auth", &detail)
+                .await;
             self.alert_for(
                 account_key,
                 "auth",

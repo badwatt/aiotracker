@@ -252,6 +252,149 @@ async fn confirmed_preview_only_copies_missing_rows_and_tracks_both_sources() {
 }
 
 #[tokio::test]
+async fn new_only_baseline_and_filtered_activity_survive_rejections() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let version = phase.clone();
+    let primary = listen(Router::new().fallback(any(move |uri: Uri| {
+        let n = version.load(Ordering::SeqCst);
+        async move {
+            Json(match uri.path() {
+                "/sync/last_activities" => json!({"all":n}),
+                "/sync/watchlist/movies/rank/asc" => Value::Array(
+                    (1..=n + 1)
+                        .map(|id| json!({"movie":{"ids":{"imdb":format!("tt{id}")}}}))
+                        .collect(),
+                ),
+                _ => json!([]),
+            })
+        }
+    })))
+    .await;
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let site = listen(
+        router(
+            app.clone(),
+            ADMIN_EMAIL.into(),
+            ADMIN_PASSWORD.into(),
+            BASE.into(),
+            false,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, BASE, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let manifest: String = {
+        let db = app.db.lock().await;
+        connect(&db);
+        db.query_row("SELECT manifest FROM users", [], |r| r.get(0))
+            .unwrap()
+    };
+    let mut remote = Remote::new(config(Trakt)).unwrap();
+    remote.test_origin(&primary);
+    app.install(&manifest, remote).await;
+    let post = |path: &str| {
+        http.post(format!("{site}{path}"))
+            .header("origin", BASE)
+            .header("cookie", &cookie)
+    };
+    let get = |filter: &str| {
+        http.get(format!("{site}/?provider={filter}"))
+            .header("cookie", &cookie)
+    };
+    assert!(
+        !get("trakt")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("Filtrar por proveedor")
+    );
+    let html = post("/replicas/preview")
+        .form(&[
+            ("service", "mdblist"),
+            ("scope", "new"),
+            ("favourites", "on"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("Activar desde ahora"));
+    let nonce = html
+        .split_once("name=\"nonce\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let action = |verb: &str| {
+        post("/replicas").form(&[("service", "mdblist"), ("action", verb), ("nonce", nonce)])
+    };
+    phase.store(1, Ordering::SeqCst);
+    for verb in ["confirm", "pause"] {
+        assert_eq!(action(verb).send().await.unwrap().status(), 303);
+    }
+    app.refresh(&manifest).await.unwrap();
+    let key = digest(&manifest);
+    {
+        let db = app.db.lock().await;
+        replica::push(&db, &key, "trakt", "movie", &event("unwatchlisted", 500)).unwrap();
+        assert_eq!(pending(&db, "mdblist"), 0);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM replica_items", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            2
+        );
+    }
+    phase.store(2, Ordering::SeqCst);
+    app.refresh(&manifest).await.unwrap();
+    {
+        let db = app.db.lock().await;
+        assert_eq!(pending(&db, "mdblist"), 1);
+        db.execute(
+            "UPDATE replica_items SET error=422,due=? WHERE payload IS NOT NULL",
+            [i64::MAX],
+        )
+        .unwrap();
+        for _ in 0..31 {
+            record_activity_row(&db, &key, "trakt", "pull", "solo principal");
+        }
+        record_activity_row(&db, "other", "mdblist", "replica", "otra cuenta");
+    }
+    let html = get("mdblist").send().await.unwrap().text().await.unwrap();
+    assert!(
+        html.contains("Filtrar por proveedor")
+            && html.contains("Réplica activada")
+            && html.contains("Reintentar rechazados")
+    );
+    assert!(
+        !html.contains("solo principal") && !html.contains("otra cuenta") && !html.contains("tt3")
+    );
+    assert_eq!(
+        get("trakt")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .matches("solo principal")
+            .count(),
+        30
+    );
+    assert_eq!(action("retry").send().await.unwrap().status(), 303);
+    let db = app.db.lock().await;
+    assert_eq!(db.query_row("SELECT count(*) FROM replica_items WHERE payload IS NOT NULL AND error IS NULL AND due=0",[],|r|r.get::<_,usize>(0)).unwrap(),1);
+}
+
+#[tokio::test]
 async fn queued_edits_survive_restart_and_unsafe_removals_cancel_older_jobs() {
     let app = App::<Remote>::new(Connection::open_in_memory().unwrap()).unwrap();
     let db = Arc::try_unwrap(app).ok().unwrap().db.into_inner();

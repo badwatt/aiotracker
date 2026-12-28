@@ -120,6 +120,12 @@ fn retry(
         .map_err(|_|INTERNAL)?;
     }
     if !permanent {
+        let reason = if reading {
+            "No se pudo leer el destino"
+        } else {
+            "Envío aplazado"
+        };
+        log(db, target, &format!("{reason} (HTTP {})", status.as_u16()));
         db.execute(
             "UPDATE replicas SET cooldown=unixepoch()+? WHERE target=?",
             params![seconds, target],
@@ -127,6 +133,16 @@ fn retry(
         .map_err(|_| INTERNAL)?;
     }
     Ok(())
+}
+
+fn log(db: &Connection, binding: &str, detail: &str) {
+    if let Ok((account, service)) = db.query_row(
+        "SELECT account,service FROM replicas WHERE target=?",
+        [binding],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) {
+        record_activity_row(db, &account, &service, "replica", detail);
+    }
 }
 
 fn reconciled(change: &Change, remote: Option<&Change>) -> bool {
@@ -173,6 +189,8 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
         }
     };
     let mut cursor = 0;
+    let (mut sent, mut skipped) = (0, 0);
+    let (mut rejected, mut split) = (0, 0);
     while cursor < queue.len() {
         let mut batch: Vec<&Job> = Vec::new();
         {
@@ -201,6 +219,7 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
                 }
                 if reconciled(c, library.get(&c.key())) {
                     complete(&db, job.id)?;
+                    skipped += 1;
                     continue;
                 }
                 batch.push(job);
@@ -220,6 +239,7 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
             let db = w.app.db.lock().await;
             match result {
                 Ok(()) => {
+                    sent += batch.len();
                     for job in &batch {
                         complete(&db, job.id)?;
                     }
@@ -232,6 +252,11 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
                     ) {
                         break;
                     }
+                    if batch.len() == 1 {
+                        rejected += 1;
+                    } else {
+                        split += 1;
+                    }
                 }
             }
         }
@@ -239,6 +264,20 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
         if cursor < queue.len() {
             tokio::time::sleep(Duration::from_millis(1100)).await;
         }
+    }
+    if rejected + split > 0 {
+        log(
+            &*w.app.db.lock().await,
+            binding,
+            &format!("Elementos rechazados: {rejected} · Lotes para revisión individual: {split}"),
+        );
+    }
+    if sent + skipped > 0 {
+        log(
+            &*w.app.db.lock().await,
+            binding,
+            &format!("Cambios enviados: {sent} · Sin cambios en destino: {skipped}"),
+        );
     }
     Ok(())
 }

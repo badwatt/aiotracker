@@ -32,43 +32,66 @@ pub(super) fn start(w: &Arc<Web>) {
 pub(super) struct Status {
     pub label: String,
     pub configured: bool,
+    pub since: String,
+    pub rejected: usize,
     pub paused: bool,
     pub options: Vec<(&'static str, &'static str, bool, bool)>,
 }
 
 pub(super) fn status(db: &Connection, binding: &str, primary: Features) -> Result<Status> {
-    let row=db.query_row("SELECT features,paused,(SELECT count(*) FROM replica_items WHERE target=r.target AND payload IS NOT NULL),
-        (SELECT max(error) FROM replica_items WHERE target=r.target AND payload IS NOT NULL) FROM replicas r WHERE target=?",
-            [binding],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,usize>(2)?,r.get::<_,Option<u16>>(3)?)))
-        .optional()
-        .map_err(|_|INTERNAL)?;
+    let row = db.query_row(
+        "SELECT features,paused,since,
+         (SELECT count(*) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due<9223372036854775807),
+         (SELECT max(error) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due<9223372036854775807),
+         (SELECT count(*) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due=9223372036854775807)
+         FROM replicas r WHERE target=?",
+        [binding],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?,r.get::<_,usize>(3)?,r.get::<_,Option<u16>>(4)?,r.get::<_,usize>(5)?))
+    ).optional().map_err(|_|INTERNAL)?;
     let configured = row.is_some();
     let mut paused = false;
+    let mut since = 0;
+    let mut rejected = 0;
     let mut features = Features {
         history: true,
         favourites: true,
         ratings: true,
         progress: false,
     };
-    let label = if let Some((raw, off, pending, error)) = row {
+    let label = if let Some((raw, off, start, pending, error, blocked)) = row {
         features = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
         paused = off;
-        if off {
-            format!("Réplica en pausa · {pending} pendientes")
-        } else if let Some(code) = error {
-            format!("Réplica · HTTP {code} · {pending} pendientes")
-        } else if pending > 0 {
-            format!("Réplica · {pending} pendientes")
+        since = start;
+        rejected = blocked;
+        let mut label = if off {
+            "Réplica en pausa".to_string()
         } else {
-            "Réplica · Al día".into()
+            "Réplica".to_string()
+        };
+        if let Some(code) = error {
+            label.push_str(&format!(" · HTTP {code}"));
         }
+        if pending > 0 {
+            label.push_str(&format!(" · {pending} pendientes"));
+        }
+        if rejected > 0 {
+            label.push_str(&format!(" · {rejected} rechazados"));
+        }
+        if !paused && pending + rejected == 0 {
+            label.push_str(" · Al día");
+        }
+        label
     } else {
         "Conectado".into()
     };
     Ok(Status {
         label,
         configured,
+        since: if since > 0 {
+            format_time(since)
+        } else {
+            String::new()
+        },
+        rejected,
         paused,
         options: vec![
             (
@@ -152,6 +175,7 @@ pub(super) struct Review {
     pub target: String,
     pub service: String,
     pub switch: bool,
+    pub new_only: bool,
     pub counts: [usize; 4],
     pub conflicts: Vec<String>,
     pub skipped: usize,
@@ -161,6 +185,7 @@ pub(super) struct Review {
 #[derive(Serialize, Deserialize)]
 struct Plan {
     features: Features,
+    new_only: bool,
     entries: Vec<(Change, bool)>,
 }
 impl Review {
@@ -213,11 +238,15 @@ impl Review {
             .filter(|v| v.supported(&self.service, features))
             .count();
         self.conflicts.sort();
-        Plan { features, entries }
+        Plan {
+            features,
+            entries,
+            new_only: false,
+        }
     }
 }
 
-fn display_name(service: provider::Service) -> &'static str {
+pub(super) fn display_name(service: provider::Service) -> &'static str {
     match service {
         provider::Service::Trakt => "Trakt",
         provider::Service::Wetrakr => "WeTrakr",
@@ -230,7 +259,7 @@ pub(super) async fn review(
     w: &Web,
     user: auth::User,
     service: &str,
-    options: Option<Features>,
+    options: Option<(Features, bool)>,
 ) -> Result<Response> {
     let p = pair(&*w.app.db.lock().await, &user, service)?;
     let mut page = w.page("review");
@@ -261,7 +290,7 @@ pub(super) async fn review(
         db.execute("INSERT OR REPLACE INTO replica_previews(session,nonce,account,source,target,expires) VALUES(?,?,?,?,?,unixepoch()+600)",
             params![user.session,nonce,p.account,p.source.token,p.target.token]).map_err(|_|INTERNAL)?;
     }
-    let plan = if let Some(f) = options {
+    let plan = if let Some((f, new_only)) = options {
         let allowed = p.source.features;
         if f.events().is_empty()
             || f.history && !allowed.history
@@ -276,14 +305,22 @@ pub(super) async fn review(
             )
             .await;
         }
-        let primary = w.app.account(&p.manifest).await?;
-        let secondary = remote(w, &p.target.token, f).await?;
-        let read = tokio::time::timeout(Duration::from_secs(60), async {
-            tokio::try_join!(primary.tracker.read(), secondary.read())
-        })
-        .await
-        .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
-        let (source, target) = match read {
+        review.new_only = new_only;
+        let plan = if new_only {
+            Plan {
+                features: f,
+                entries: Vec::new(),
+                new_only: true,
+            }
+        } else {
+            let primary = w.app.account(&p.manifest).await?;
+            let secondary = remote(w, &p.target.token, f).await?;
+            let read = tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::try_join!(primary.tracker.read(), secondary.read())
+            })
+            .await
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
+            let (source, target) = match read {
             Ok(data) => data,
             Err(status) => return dashboard(
                 w,
@@ -295,7 +332,8 @@ pub(super) async fn review(
             )
             .await,
         };
-        let plan = review.compare(&source, &target, f);
+            review.compare(&source, &target, f)
+        };
         serde_json::to_string(&plan).map_err(|_| INTERNAL)?
     } else {
         let f = p.target.features;
@@ -391,7 +429,18 @@ pub(super) async fn preview(
     h: HeaderMap,
     Form(f): Form<Settings>,
 ) -> Result<Response> {
-    review(&w, w.user(&h).await?, &f.service, Some(f.features())).await
+    let new_only = match f.scope.as_deref() {
+        None | Some("all") => false,
+        Some("new") => true,
+        _ => return Err(BAD),
+    };
+    review(
+        &w,
+        w.user(&h).await?,
+        &f.service,
+        Some((f.features(), new_only)),
+    )
+    .await
 }
 
 pub(super) async fn manage(
@@ -405,10 +454,37 @@ pub(super) async fn manage(
     } else {
         None
     };
+    // Capture the baseline at confirmation, not when the preview was opened.
+    // The preview is invalidated if a primary push races the read.
+    let baseline = if f.action == "confirm" {
+        let manifest:Option<String>=w.app.db.lock().await.query_row(
+            "SELECT u.manifest FROM replica_previews p JOIN users u ON u.access=?
+             WHERE p.session=? AND p.nonce=? AND p.expires>unixepoch() AND json_extract(NULLIF(p.plan,''),'$.new_only')=1",
+            params![user.access,user.session,f.nonce],|r|r.get(0)).optional().map_err(|_|INTERNAL)?;
+        if let Some(token) = manifest {
+            let primary = w.app.account(&token).await?;
+            match tokio::time::timeout(Duration::from_secs(60), primary.tracker.read()).await {
+                Ok(Ok(snapshot)) => Some(replica::library(&snapshot)),
+                _ => {
+                    return redirect_home(
+                        &w,
+                        &user,
+                        "No se pudo leer el principal. No se ha modificado la réplica.",
+                    )
+                    .await;
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut db = w.app.db.lock().await;
     let tx = db.transaction().map_err(|_| INTERNAL)?;
     let p = pair(&tx, &user, &f.service)?;
     let binding = &p.target.token;
+    let baseline_new = baseline.is_some();
     match f.action.as_str() {
         "confirm" => {
             let encoded = consume(
@@ -419,22 +495,36 @@ pub(super) async fn manage(
                 false,
             )?;
             let plan: Plan = serde_json::from_str(&encoded).map_err(|_| INTERNAL)?;
+            if plan.new_only != baseline.is_some() {
+                return Err(StatusCode::CONFLICT);
+            }
             tx.execute("DELETE FROM replicas WHERE target=?", [binding])
                 .map_err(|_| INTERNAL)?;
             tx.execute(
-                "INSERT INTO replicas(account,source,target,service,features) VALUES(?,?,?,?,?)",
+                "INSERT INTO replicas(account,source,target,service,features,since) VALUES(?,?,?,?,?,CASE WHEN ? THEN unixepoch() ELSE 0 END)",
                 params![
                     p.account,
                     p.source.token,
                     binding,
                     f.service,
-                    serde_json::to_string(&plan.features).map_err(|_| INTERNAL)?
+                    serde_json::to_string(&plan.features).map_err(|_| INTERNAL)?,plan.new_only
                 ],
             )
             .map_err(|_| INTERNAL)?;
+            if let Some(current) = baseline {
+                for change in current
+                    .values()
+                    .filter(|c| c.supported(&f.service, plan.features))
+                {
+                    replica::store(&tx, binding, change, false).map_err(|_| INTERNAL)?;
+                }
+            }
             for (change, pending) in plan.entries {
                 replica::store(&tx, binding, &change, pending).map_err(|_| INTERNAL)?;
             }
+        }
+        "retry" => {
+            tx.execute("UPDATE replica_items SET due=0,error=NULL WHERE target=? AND payload IS NOT NULL AND due=9223372036854775807",[binding]).map_err(|_|INTERNAL)?;
         }
         "pause" | "resume" => {
             tx.execute(
@@ -449,6 +539,15 @@ pub(super) async fn manage(
         }
         _ => return Err(BAD),
     }
+    let detail = match f.action.as_str() {
+        "confirm" if baseline_new => "Réplica activada · Solo cambios nuevos",
+        "confirm" => "Réplica activada · Biblioteca completa",
+        "retry" => "Reintento solicitado para los elementos rechazados",
+        "pause" => "Envíos en pausa",
+        "resume" => "Envíos reanudados",
+        _ => "Réplica desactivada",
+    };
+    record_activity_row(&tx, &p.account, &f.service, "replica", detail);
     tx.commit().map_err(|_| INTERNAL)?;
     w.app.replication.wake.notify_one();
     Ok(Redirect::to("/").into_response())

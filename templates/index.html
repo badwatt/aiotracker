@@ -249,6 +249,14 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 }
 .activity-page{max-width:920px}
 .activity-page>p{margin-bottom:20px}
+.activity-filters{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+.activity-filters a{display:flex;align-items:center;gap:7px;text-decoration:none;font-size:14px;font-weight:650;padding:9px 15px;border-radius:22px;background:#233229;color:#e5f1e7}
+.activity-filters a:hover{background:#324539}
+.activity-filters a[aria-current]{background:var(--l);color:#101c11}
+.replica-setup .scope{margin-top:24px}
+.replica-setup .scope select{width:100%;margin-top:8px}
+.rejected{background:#30241d;padding:16px;border-radius:12px;margin:16px 0}
+.rejected strong{color:#ffb4a9}
 .tracker-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;margin:6px 0 22px}
 .tracker-title h1{margin:0}
 .sync-button:disabled{opacity:1;cursor:progress}
@@ -369,11 +377,16 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <form class="stack" action="/select" method="post"><input type="hidden" name="service" value="{{ review.service }}"><input type="hidden" name="nonce" value="{{ token }}"><button>Confirmar cambio de principal</button></form>
 {% else %}
 <h1>Activar réplica</h1>
-<p>{{ review.source }} → {{ review.target }} · Solo se añadirá lo que falta.</p>
+{% if review.new_only %}
+<p>{{ review.source }} → {{ review.target }} · Solo cambios nuevos</p>
+<p>Al confirmar, se leerá el principal como punto de partida. No se copiará la biblioteca actual. Los cambios posteriores sí se enviarán, incluso en títulos que ya existen.</p>
+{% else %}
+<p>{{ review.source }} → {{ review.target }} · Biblioteca completa y cambios nuevos</p>
 <div class="review-counts">{% for count in review.counts %}<div><strong>+{{ count }}</strong><small>{% if loop.index == 1 %}Favoritos{% else if loop.index == 2 %}Vistos{% else if loop.index == 3 %}Valoraciones{% else %}Puntos de reproducción{% endif %}</small></div>{% endfor %}</div>
 <p>Entradas exclusivas de {{ review.target }} que se conservarán: {{ review.exclusive }}. No se borrará nada en la copia inicial.</p>
 {% if !review.conflicts.is_empty() %}<details open><summary>{{ review.conflicts.len() }} diferencias · conservar valores de destino</summary><small>Principal → Réplica. Revisa y corrige en el proveedor antes de confirmar si quieres cambiarlos.</small><ul class="review-conflicts">{% for conflict in review.conflicts %}<li>{{ conflict }}</li>{% endfor %}</ul></details>{% endif %}
-<form class="stack" action="/replicas" method="post"><input type="hidden" name="service" value="{{ review.service }}"><input type="hidden" name="nonce" value="{{ token }}"><button name="action" value="confirm">Confirmar y sincronizar</button></form>
+{% endif %}
+<form class="stack" action="/replicas" method="post"><input type="hidden" name="service" value="{{ review.service }}"><input type="hidden" name="nonce" value="{{ token }}"><button name="action" value="confirm">{% if review.new_only %}Activar desde ahora{% else %}Confirmar y sincronizar{% endif %}</button></form>
 {% endif %}
 <a class="foot" href="/">Cancelar</a>
 {% else if view == "login" %}
@@ -536,18 +549,29 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <a href="#inicio">← Mis trackers</a><h1>Réplica de {{ connected }}</h1>
 <p>{{ connected }} → {{ name }}. Los cambios en {{ name }} no se enviarán al principal ni a AIOStreams.</p>
 {% if replica.configured %}<strong>{{ replica.label }}</strong>
+<small>{% if replica.since.is_empty() %}Biblioteca completa y cambios nuevos{% else %}Solo cambios desde {{ replica.since }} UTC{% endif %}</small>
+{% if replica.rejected > 0 %}<div class="rejected"><strong>Rechazos definitivos: {{ replica.rejected }}</strong><p>El proveedor no aceptó estos elementos. Puede faltar un título o no coincidir la numeración de los episodios. No bloquean los demás envíos ni se reintentan automáticamente.</p><form action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}"><button name="action" value="retry" class="secondary">Reintentar rechazados</button></form></div>{% endif %}
 <form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}">{% if replica.paused %}<button name="action" value="resume">Reanudar</button>{% else %}<button class="secondary" name="action" value="pause">Pausar envíos</button>{% endif %}<button class="danger" name="action" value="stop">Desactivar réplica</button></form>
 <p>Desactivar o volver a configurar descarta la cola anterior. No borra datos de {{ name }}.</p>{% endif %}
 <form action="/replicas/preview" method="post"><input type="hidden" name="service" value="{{ key }}">
+<label class="scope">Qué copiar<select name="scope"><option value="all"{% if replica.since.is_empty() %} selected{% endif %}>Toda la biblioteca y cambios nuevos</option><option value="new"{% if !replica.since.is_empty() %} selected{% endif %}>Solo cambios desde la activación</option></select></label>
+<small>La copia completa añade lo que falta sin reemplazar los valores que ya existen en {{ name }}.</small>
 {% for (field,label,selected,allowed) in replica.options %}<div class="row"><div>{{ label }}{% if !allowed %}<small>Desactivado en el principal</small>{% endif %}</div>
 <select data-switch name="{{ field }}" aria-label="{{ label }}"{% if !allowed %} disabled{% endif %}><option value="on"{% if selected && allowed %} selected{% endif %}>Sí</option><option value="off"{% if !selected || !allowed %} selected{% endif %}>No</option></select></div>{% endfor %}
 <p class="note">{{ limitations }}</p><p class="note">Tras la copia inicial solo se replicarán retiradas explícitas compatibles. Si faltan datos en una lectura no se borrará nada.</p>
-<button>Comparar bibliotecas</button></form></section>
+<button>Ver vista previa</button></form></section>
 {% endif %}{% endfor %}
 <section class="panel activity-page" id="actividad" tabindex="-1">
 <h1>Actividad</h1>
-<p>Últimos 30 eventos de tus trackers.</p>
+{% if has_replicas %}<div class="activity-filters" role="group" aria-label="Filtrar por proveedor">
+<a href="/#actividad"{% if activity_filter.is_empty() %} aria-current="true"{% endif %}>Todos</a>
+{% for (key,name,enabled,active,linked,health,limits,replica) in providers %}{% if active || replica.configured %}<a href="/?provider={{ key }}#actividad"{% if activity_filter == key.as_str() %} aria-current="true"{% endif %}><img src="/icons/{{ key }}.png" width="17" height="17" alt="">{{ name }}</a>{% endif %}{% endfor %}
+</div>{% endif %}
+{% if activity_filter.is_empty() || activity_filter == active_key %}
 <div class="status-grid">{% for (label,value) in sync_status %}<div><small>{{ label }}</small><strong>{{ value }}</strong></div>{% endfor %}</div>
+{% endif %}
+{% if has_replicas %}{% for (key,name,enabled,active,linked,health,limits,replica) in providers %}{% if replica.configured && (activity_filter.is_empty() || activity_filter == key.as_str()) %}<p><a href="#replica-{{ key }}">{{ name }}</a> · {{ replica.label }}</p>{% endif %}{% endfor %}{% endif %}
+<p>Últimos 30 eventos</p>
 {% if activity.is_empty() %}<div class="activity-empty"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7V12L15.5 14"/></svg><div><strong>Todavía no hay actividad</strong><span>Cuando AIOStreams lea tu historial o envíe un evento aparecerá aquí.</span></div></div>{% else %}
 <ol class="activity-feed">{% for (kind, label, detail, when, failed) in activity %}<li class="activity-item activity-{{ kind }}{% if failed %} is-error{% endif %}">
 <span class="activity-icon" aria-hidden="true">{% if kind == "pull" %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3V15M7 10L12 15L17 10M5 21H19"/></svg>{% else if kind == "push" %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M12 21V9M7 14L12 9L17 14M5 3H19"/></svg>{% else %}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M10 14A4 4 0 1 0 4 8A4 4 0 0 0 10 14M10 14L21 3M16 8L19 11"/></svg>{% endif %}</span>
