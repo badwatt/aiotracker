@@ -68,6 +68,49 @@ fn late_ack_and_exponential_retry_cannot_erase_a_newer_job() {
 }
 
 #[test]
+fn explicit_mapping_rewrites_coordinates_before_reconciliation() {
+    let db = Connection::open_in_memory().unwrap();
+    let app = App::<Remote>::new(db).unwrap();
+    let db = app.db.try_lock().unwrap();
+    let change = Change {
+        initial: false,
+        kind: "series".into(),
+        event: serde_json::from_value(json!({"id":"a","metaId":"tt1","event":"played","at":100,"season":2,"episode":3,"videoId":"tt1:2:3"}))
+            .unwrap(),
+    };
+    replica::store(&db, "target", &change, true).unwrap();
+    db.execute(
+        "INSERT INTO replica_mappings(target,source_meta,kind,season,target_meta,target_season) VALUES('target','tt1','series',2,'tmdb:99',1)",
+        [],
+    )
+    .unwrap();
+    let queued = jobs(&db, "target").unwrap();
+    assert_eq!(queued.len(), 1);
+    let mapped = &queued[0].change;
+    assert_eq!(mapped.event.meta_id, "tmdb:99");
+    assert_eq!(mapped.event.season, Some(1));
+    assert_eq!(mapped.event.episode, Some(3));
+    assert!(mapped.event.ids.is_none() && mapped.event.video_id.is_none());
+    let mut other = Change {
+        initial: false,
+        kind: "series".into(),
+        event: serde_json::from_value(
+            json!({"id":"b","metaId":"tt1","event":"played","at":100,"season":3,"episode":1}),
+        )
+        .unwrap(),
+    };
+    let mappings = vec![Mapping {
+        source_meta: "tt1".into(),
+        kind: "series".into(),
+        season: 2,
+        target_meta: "tmdb:99".into(),
+        target_season: 1,
+    }];
+    apply_mapping(&mut other, &mappings);
+    assert_eq!(other.event.meta_id, "tt1");
+}
+
+#[test]
 fn initial_review_lists_conflicts_without_scheduling_overwrites() {
     let snapshot = |rating| Snapshot {
         ratings: Some(vec![json!({"type":"movie","metaId":"tt1","rating":rating})]),

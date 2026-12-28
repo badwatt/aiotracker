@@ -56,7 +56,54 @@ struct Job {
     change: Change,
     attempts: u32,
 }
+struct Mapping {
+    source_meta: String,
+    kind: String,
+    season: i64,
+    target_meta: String,
+    target_season: i64,
+}
+fn apply_mapping(change: &mut Change, mappings: &[Mapping]) {
+    let season = change.event.season.map(i64::from).unwrap_or(-1);
+    let mapping = mappings
+        .iter()
+        .find(|m| {
+            m.source_meta == change.event.meta_id && m.kind == change.kind && m.season == season
+        })
+        .or_else(|| {
+            mappings.iter().find(|m| {
+                m.source_meta == change.event.meta_id && m.kind == change.kind && m.season == -1
+            })
+        });
+    let Some(mapping) = mapping else {
+        return;
+    };
+    change.event.meta_id = mapping.target_meta.clone();
+    change.event.ids = None;
+    change.event.video_id = None;
+    if change.event.season.is_some() && mapping.target_season >= 0 {
+        change.event.season = u32::try_from(mapping.target_season).ok();
+    }
+}
 fn jobs(db: &Connection, target: &str) -> Result<Vec<Job>> {
+    let mappings = {
+        let mut query = db
+            .prepare("SELECT source_meta,kind,season,target_meta,target_season FROM replica_mappings WHERE target=?")
+            .map_err(|_| INTERNAL)?;
+        let rows = query
+            .query_map([target], |r| {
+                Ok(Mapping {
+                    source_meta: r.get(0)?,
+                    kind: r.get(1)?,
+                    season: r.get(2)?,
+                    target_meta: r.get(3)?,
+                    target_season: r.get(4)?,
+                })
+            })
+            .map_err(|_| INTERNAL)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| INTERNAL)?
+    };
     let mut query=db.prepare(
           "SELECT id,payload,attempts FROM replica_items WHERE target=? AND payload IS NOT NULL AND due<=unixepoch() ORDER BY stamp,id")
         .map_err(|_|INTERNAL)?;
@@ -72,7 +119,8 @@ fn jobs(db: &Connection, target: &str) -> Result<Vec<Job>> {
         .map_err(|_| INTERNAL)?;
     for row in rows {
         let (id, raw, attempts) = row.map_err(|_| INTERNAL)?;
-        let change = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
+        let mut change: Change = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
+        apply_mapping(&mut change, &mappings);
         result.push(Job {
             id,
             change,

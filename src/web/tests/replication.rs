@@ -363,6 +363,11 @@ async fn new_only_baseline_and_filtered_activity_survive_rejections() {
             [i64::MAX],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO replica_items(target,item,stamp,value,payload,attempts,due,error) VALUES('mdblist','fake-tt3-ep2',0,'present',?,2,?,422)",
+            params![json!({"event":{"metaId":"tt3"}}).to_string(), i64::MAX],
+        )
+        .unwrap();
         for _ in 0..31 {
             record_activity_row(&db, &key, "trakt", "pull", "solo principal");
         }
@@ -372,7 +377,10 @@ async fn new_only_baseline_and_filtered_activity_survive_rejections() {
     assert!(
         html.contains("Filtrar por proveedor")
             && html.contains("Réplica activada")
+            && html.contains("1 título con rechazos")
+            && html.contains("1 título afectado · 2 elementos rechazados")
             && html.contains("Reintentar rechazados")
+            && html.contains("Descartar rechazados")
     );
     assert!(
         !html.contains("solo principal") && !html.contains("otra cuenta") && !html.contains("tt3")
@@ -391,7 +399,236 @@ async fn new_only_baseline_and_filtered_activity_survive_rejections() {
     );
     assert_eq!(action("retry").send().await.unwrap().status(), 303);
     let db = app.db.lock().await;
-    assert_eq!(db.query_row("SELECT count(*) FROM replica_items WHERE payload IS NOT NULL AND error IS NULL AND due=0",[],|r|r.get::<_,usize>(0)).unwrap(),1);
+    assert_eq!(db.query_row("SELECT count(*) FROM replica_items WHERE payload IS NOT NULL AND error IS NULL AND due=0",[],|r|r.get::<_,usize>(0)).unwrap(),2);
+    db.execute(
+        "UPDATE replica_items SET error=422,due=? WHERE payload IS NOT NULL",
+        [i64::MAX],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(action("discard").send().await.unwrap().status(), 303);
+    let db = app.db.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM replica_items WHERE payload IS NOT NULL",
+            [],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM replica_items WHERE error IS NOT NULL",
+            [],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn remap_unmatched_episodes_through_provider_search() {
+    let target = listen(Router::new().fallback(any(|uri: Uri| async move {
+        match uri.path() {
+            "/shows/tt1" => Json(json!({"title":"Origen","year":2020})),
+            "/search/show" => Json(json!([
+                {"show":{"title":"Destino","year":2024,"ids":{"tmdb":99}}},
+                {"show":{"title":"Sin ids","year":2025,"ids":{}}}
+            ])),
+            path => panic!("unexpected request {path}"),
+        }
+    })))
+    .await;
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let site = listen(
+        router(
+            app.clone(),
+            ADMIN_EMAIL.into(),
+            ADMIN_PASSWORD.into(),
+            BASE.into(),
+            false,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, BASE, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let manifest: String = {
+        let db = app.db.lock().await;
+        connect(&db);
+        let cfg = config(Wetrakr);
+        db.execute(
+            "INSERT INTO connections SELECT access,?,?,? FROM users",
+            params![
+                Wetrakr.key(),
+                serde_json::to_string(&cfg).unwrap(),
+                cfg.token
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO oauth(binding,tokens,owner) SELECT ?,?,access FROM users",
+            params![
+                cfg.token,
+                json!({"access":"demo","refresh":"demo","expires":4102444800_i64}).to_string()
+            ],
+        )
+        .unwrap();
+        db.execute("UPDATE active_trackers SET service='wetrakr'", [])
+            .unwrap();
+        let manifest: String = db
+            .query_row("SELECT manifest FROM users", [], |r| r.get(0))
+            .unwrap();
+        let key = digest(&manifest);
+        db.execute(
+            "INSERT INTO replicas(account,source,target,service,features,paused) VALUES(?,?,?,?,?,1)",
+            params![key, "wetrakr", "trakt", "trakt", json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
+        )
+        .unwrap();
+        let change = replica::Change {
+            initial: true,
+            kind: "series".into(),
+            event: serde_json::from_value(
+                json!({"id":"a","event":"played","at":100,"metaId":"tt1","season":2,"episode":3}),
+            )
+            .unwrap(),
+        };
+        db.execute(
+            "INSERT INTO replica_items(target,item,stamp,value,payload,attempts,due,error) VALUES('trakt',?,100,'present',?,2,?,422)",
+            params![change.key(), serde_json::to_string(&change).unwrap(), i64::MAX],
+        )
+        .unwrap();
+        manifest
+    };
+    app.replication
+        .origins
+        .lock()
+        .await
+        .insert("trakt".into(), target);
+    let get = |url: &str| http.get(format!("{site}{url}")).header("cookie", &cookie);
+    let post = |path: &str| {
+        http.post(format!("{site}{path}"))
+            .header("origin", BASE)
+            .header("cookie", &cookie)
+    };
+    let html = get("/replicas/remap?service=trakt")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Origen (2020)")
+            && html.contains("Temporada 2")
+            && html.contains("Elegir destino")
+            && html.contains("1 título con rechazos")
+            && html.contains("Arreglar rechazados")
+    );
+    let html = get("/replicas/remap?service=trakt&source=tt1&kind=series&season=2&q=Destino")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Destino")
+            && html.contains("2024")
+            && html.contains("name=\"target_meta\" value=\"tmdb:99\"")
+            && !html.contains("Sin ids")
+    );
+    let saved = post("/replicas/remap")
+        .form(&[
+            ("service", "trakt"),
+            ("action", "save"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "tmdb:99"),
+            ("target_season", "1"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 303);
+    assert_eq!(
+        saved.headers().get("location").unwrap(),
+        "/replicas/remap?service=trakt&saved=1"
+    );
+    {
+        let db = app.db.lock().await;
+        let mapping: (String, i64, String, i64) = db
+            .query_row(
+                "SELECT target_meta,target_season,target_title,target_year FROM replica_mappings",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(mapping, ("tmdb:99".into(), 1, "Destino".into(), 2024));
+        let (due, error): (i64, Option<u16>) = db
+            .query_row("SELECT due,error FROM replica_items", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(due, 0);
+        assert!(error.is_none());
+        let activity: String = db
+            .query_row(
+                "SELECT detail FROM activity WHERE account=? AND provider='trakt'",
+                [&digest(&manifest)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(activity, "Correspondencia guardada · reintento programado");
+    }
+    let html = get("/replicas/remap?service=trakt&saved=1")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("Correspondencia guardada"));
+    app.db
+        .lock()
+        .await
+        .execute("UPDATE replica_items SET due=?,error=422", [i64::MAX])
+        .unwrap();
+    let html = get("/replicas/remap?service=trakt")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("Destino (2024)"));
+    let removed = post("/replicas/remap")
+        .form(&[
+            ("service", "trakt"),
+            ("action", "remove"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), 303);
+    assert_eq!(
+        app.db
+            .lock()
+            .await
+            .query_row("SELECT count(*) FROM replica_mappings", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
 }
 
 #[tokio::test]

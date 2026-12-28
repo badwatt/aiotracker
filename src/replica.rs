@@ -12,8 +12,17 @@ CREATE TABLE IF NOT EXISTS replica_items(
     stamp INTEGER NOT NULL, value TEXT NOT NULL, payload TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     due INTEGER NOT NULL DEFAULT 0, error INTEGER, UNIQUE(target,item));
 CREATE INDEX IF NOT EXISTS replica_pending ON replica_items(target,due) WHERE payload IS NOT NULL;
+CREATE TABLE IF NOT EXISTS replica_mappings(
+    target TEXT NOT NULL, source_meta TEXT NOT NULL, kind TEXT NOT NULL,
+    season INTEGER NOT NULL DEFAULT -1, target_meta TEXT NOT NULL,
+    target_season INTEGER NOT NULL DEFAULT -1, target_title TEXT NOT NULL DEFAULT '',
+    target_year INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(target,source_meta,kind,season));
 CREATE TRIGGER IF NOT EXISTS replica_cleanup AFTER DELETE ON replicas BEGIN
     DELETE FROM replica_items WHERE target=old.target;
+END;
+CREATE TRIGGER IF NOT EXISTS replica_mappings_cleanup AFTER DELETE ON replicas BEGIN
+    DELETE FROM replica_mappings WHERE target=old.target;
 END;
 CREATE TRIGGER IF NOT EXISTS replica_unlink AFTER DELETE ON connections BEGIN
     DELETE FROM replicas WHERE source=old.binding OR target=old.binding;

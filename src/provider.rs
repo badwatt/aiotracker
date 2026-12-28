@@ -284,9 +284,39 @@ pub(crate) fn identifiers(e: &Event) -> Result<Value> {
     }
     Ok(ids)
 }
-fn valid_imdb(s: &str) -> bool {
+pub(crate) fn valid_imdb(s: &str) -> bool {
     s.strip_prefix("tt")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+pub(crate) fn valid_meta(s: &str) -> bool {
+    valid_imdb(s)
+        || ["tmdb:", "tvdb:"].iter().any(|prefix| {
+            s.strip_prefix(prefix).is_some_and(|n| {
+                !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit())
+                    && n.parse::<u64>().is_ok_and(|n| n > 0)
+            })
+        })
+}
+pub(crate) fn preferred_meta(ids: &Value) -> Option<String> {
+    if let Some(imdb) = ids["imdb"].as_str().filter(|s| valid_imdb(s)) {
+        return Some(imdb.into());
+    }
+    for key in ["tmdb", "tvdb"] {
+        if let Some(n) = ids[key]
+            .as_u64()
+            .or_else(|| ids[key].as_str()?.parse().ok())
+            .filter(|n| *n > 0)
+        {
+            return Some(format!("{key}:{n}"));
+        }
+    }
+    None
+}
+pub(crate) struct MatchCandidate {
+    pub title: String,
+    pub year: i64,
+    pub meta: String,
 }
 impl Tracker for Remote {
     fn name(&self) -> &str {
@@ -367,6 +397,57 @@ impl Tracker for Remote {
 }
 
 impl Remote {
+    pub(crate) async fn trakt_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+        if self.cfg.service != Trakt || !valid_meta(id) {
+            return Ok(None);
+        }
+        let path = format!("/{}/{id}", if kind == "movie" { "movies" } else { "shows" });
+        let req = self.request(&path, None).query(&[("extended", "full")]);
+        let res = match self.execute(req).await {
+            Ok(res) => res,
+            Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let title = value["title"].as_str().unwrap_or_default().trim();
+        Ok((!title.is_empty()).then(|| (title.into(), value["year"].as_i64().unwrap_or(0))))
+    }
+    pub(crate) async fn trakt_search(&self, query: &str) -> Result<Vec<MatchCandidate>> {
+        if self.cfg.service != Trakt {
+            return Err(BAD);
+        }
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let req = self.request("/search/show", None).query(&[
+            ("query", query),
+            ("limit", "10"),
+            ("extended", "full"),
+        ]);
+        let res = self.execute(req).await?;
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let mut result = Vec::new();
+        for row in value.as_array().into_iter().flatten() {
+            let show = &row["show"];
+            let Some(title) = show["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(meta) = preferred_meta(&show["ids"]) else {
+                continue;
+            };
+            result.push(MatchCandidate {
+                title: title.chars().take(200).collect(),
+                year: show["year"].as_i64().unwrap_or(0),
+                meta,
+            });
+        }
+        Ok(result)
+    }
     pub(crate) async fn retry_delay(&self) -> u64 {
         self.wetrakr_cooldown
             .lock()

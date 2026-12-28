@@ -257,6 +257,17 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .replica-setup .scope select{width:100%;margin-top:8px}
 .rejected{background:#30241d;padding:16px;border-radius:12px;margin:16px 0}
 .rejected strong{color:#ffb4a9}
+.rejected .actions{margin-top:14px}
+.remap{border-top:1px solid #233229;margin-top:22px;padding-top:18px}
+.remap h2{font-size:17px;margin:0 0 8px}
+.remap h3{font-size:15px;margin:18px 0 10px}
+.remap-list{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+.remap-list li{background:#0e1612;border:1px solid #24342a;border-radius:10px;padding:12px;display:grid;gap:8px}
+.remap-list li small{display:block;margin-top:3px;color:#a9b8ac}
+.remap-list li form{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:0}
+.remap-list li label{flex:1;min-width:150px;font-size:13px}
+.remap-list li label input{margin-top:4px}
+.remap-search{margin-top:16px}
 .tracker-title{display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px;margin:6px 0 22px}
 .tracker-title h1{margin:0}
 .sync-button:disabled{opacity:1;cursor:progress}
@@ -550,7 +561,42 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <p>{{ connected }} → {{ name }}. Los cambios en {{ name }} no se enviarán al principal ni a AIOStreams.</p>
 {% if replica.configured %}<strong>{{ replica.label }}</strong>
 <small>{% if replica.since.is_empty() %}Biblioteca completa y cambios nuevos{% else %}Solo cambios desde {{ replica.since }} UTC{% endif %}</small>
-{% if replica.rejected > 0 %}<div class="rejected"><strong>Rechazos definitivos: {{ replica.rejected }}</strong><p>El proveedor no aceptó estos elementos. Puede faltar un título o no coincidir la numeración de los episodios. No bloquean los demás envíos ni se reintentan automáticamente.</p><form action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}"><button name="action" value="retry" class="secondary">Reintentar rechazados</button></form></div>{% endif %}
+{% if replica.rejected > 0 %}<div class="rejected"><strong>{{ replica.rejected_summary }}</strong><p>El proveedor no aceptó estos cambios. Puede faltar el título o no coincidir la numeración de los episodios. No bloquean los demás envíos ni se reintentan automáticamente. Descartarlos los quita de la cola sin enviarlos.</p><form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}"><button name="action" value="retry" class="secondary">Reintentar rechazados</button><button name="action" value="discard" class="secondary">Descartar rechazados</button>{% if key.as_str() == "trakt" %}<button name="action" value="fix" class="secondary" formaction="/replicas/remap" formmethod="get">Arreglar rechazados</button>{% endif %}</form></div>{% endif %}
+{% if !remap.service.is_empty() && remap.service == key.as_str() %}
+<div class="remap">
+<h2>Arreglar rechazados</h2>
+{% if !remap.error.is_empty() %}<p class="note" role="alert">{{ remap.error }}</p>{% endif %}
+{% if remap.groups.is_empty() %}<p class="note">No quedan rechazos pendientes.</p>{% else %}
+<p class="note">Elige a qué ficha de {{ name }} corresponde cada grupo. Al guardar se reintentará solo ese grupo.</p>
+<ul class="remap-list">
+{% for group in remap.groups %}
+<li>
+<div><strong>{{ group.title }}</strong><small>{{ group.label }} · {{ group.count }} elementos{% if !group.mapped.is_empty() %} · Destino: {{ group.mapped }}{% endif %}</small></div>
+<div class="actions">
+<form method="get" action="/replicas/remap"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="source" value="{{ group.source }}"><input type="hidden" name="kind" value="{{ group.kind }}"><input type="hidden" name="season" value="{{ group.season }}"><button class="secondary">Elegir destino</button></form>
+{% if !group.mapped.is_empty() %}<form action="/replicas/remap" method="post"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ group.source }}"><input type="hidden" name="kind" value="{{ group.kind }}"><input type="hidden" name="season" value="{{ group.season }}"><button class="secondary">Quitar</button></form>{% endif %}
+</div>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% if !remap.active_source.is_empty() %}
+<div class="remap-search">
+<h3>{{ remap.active_label }}</h3>
+<form class="actions" method="get" action="/replicas/remap"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><label>Buscar en {{ name }}<input name="q" value="{{ remap.query }}" maxlength="120" required></label><button>Buscar</button></form>
+{% if !remap.candidates.is_empty() %}
+<ul class="remap-list">
+{% for c in remap.candidates %}
+<li>
+<form action="/replicas/remap" method="post"><input type="hidden" name="service" value="{{ key }}"><input type="hidden" name="action" value="save"><input type="hidden" name="source" value="{{ remap.active_source }}"><input type="hidden" name="kind" value="{{ remap.active_kind }}"><input type="hidden" name="season" value="{{ remap.active_season }}"><input type="hidden" name="target_meta" value="{{ c.meta }}"><input type="hidden" name="target_title" value="{{ c.title }}"><input type="hidden" name="target_year" value="{{ c.year }}"><div><strong>{{ c.title }}</strong>{% if c.year > 0 %}<small>{{ c.year }}</small>{% endif %}</div>{% if remap.has_season %}<label>Temporada en destino<input type="number" name="target_season" min="0" max="500" value="{{ remap.default_target_season }}" required><small>Si la ficha de destino solo tiene una temporada, usa 1.</small></label>{% else %}<input type="hidden" name="target_season" value="-1">{% endif %}<button class="secondary">Usar esta ficha y reintentar</button></form>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+</div>
+{% endif %}
+</div>
+{% endif %}
 <form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}">{% if replica.paused %}<button name="action" value="resume">Reanudar</button>{% else %}<button class="secondary" name="action" value="pause">Pausar envíos</button>{% endif %}<button class="danger" name="action" value="stop">Desactivar réplica</button></form>
 <p>Desactivar o volver a configurar descarta la cola anterior. No borra datos de {{ name }}.</p>{% endif %}
 <form action="/replicas/preview" method="post"><input type="hidden" name="service" value="{{ key }}">

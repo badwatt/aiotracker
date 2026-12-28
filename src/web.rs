@@ -61,12 +61,13 @@ struct Page {
     connected: String,
     providers: Vec<ProviderRow>,
     review: replicas::Review,
+    remap: replicas::RemapView,
     users: Vec<String>,
     legacy: Vec<String>,
     admin: bool,
     active_key: String,
     pending_email: String,
-    section: &'static str,
+    section: String,
     passkeys: Vec<(i64, String, String, String)>,
     sessions: Vec<(String, String, String, bool)>,
     activity: Vec<(String, String, String, String, bool)>,
@@ -375,6 +376,10 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/notifications", post(notifications))
         .route("/select", post(select_provider))
         .route("/replicas/preview", post(replicas::preview))
+        .route(
+            "/replicas/remap",
+            get(replicas::remap_get).post(replicas::remap_post),
+        )
         .route("/replicas", post(replicas::manage))
         .route("/unlink", post(account::unlink))
         .route("/account", post(account::change))
@@ -499,11 +504,21 @@ async fn home(
         "inicio",
         Vec::new(),
         query.provider.as_deref().unwrap_or_default(),
+        replicas::RemapView::default(),
     )
     .await
 }
 async fn dashboard(w: &Web, user: auth::User, message: &str) -> Result<Response> {
-    dashboard_page(w, user, message, "inicio", Vec::new(), "").await
+    dashboard_page(
+        w,
+        user,
+        message,
+        "inicio",
+        Vec::new(),
+        "",
+        replicas::RemapView::default(),
+    )
+    .await
 }
 async fn dashboard_section(
     w: &Web,
@@ -511,7 +526,16 @@ async fn dashboard_section(
     message: &str,
     section: &'static str,
 ) -> Result<Response> {
-    dashboard_page(w, user, message, section, Vec::new(), "").await
+    dashboard_page(
+        w,
+        user,
+        message,
+        section,
+        Vec::new(),
+        "",
+        replicas::RemapView::default(),
+    )
+    .await
 }
 async fn dashboard_codes(
     w: &Web,
@@ -519,15 +543,25 @@ async fn dashboard_codes(
     message: &str,
     codes: Vec<String>,
 ) -> Result<Response> {
-    dashboard_page(w, user, message, "cuenta", codes, "").await
+    dashboard_page(
+        w,
+        user,
+        message,
+        "cuenta",
+        codes,
+        "",
+        replicas::RemapView::default(),
+    )
+    .await
 }
 async fn dashboard_page(
     w: &Web,
     user: auth::User,
     message: &str,
-    section: &'static str,
+    section: &str,
     codes: Vec<String>,
     filter: &str,
+    remap: replicas::RemapView,
 ) -> Result<Response> {
     let mut page = w.page("dashboard");
     page.admin = user.email == w.admin;
@@ -535,7 +569,8 @@ async fn dashboard_page(
     page.verified = user.verified;
     page.message = message.into();
     page.totp_recovery = codes;
-    page.section = section;
+    page.section = section.to_owned();
+    page.remap = remap;
     let db = w.app.db.lock().await;
     let manifest: String = db
         .query_row(
