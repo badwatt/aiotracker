@@ -2,9 +2,10 @@ use super::*;
 use axum::{
     body::Bytes,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::any,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[tokio::test]
 async fn trakt_unplayed_episode_removes_the_show_episode() {
@@ -167,6 +168,76 @@ async fn write_errors_are_classified_and_tmdb_only_ids_are_numeric() {
     assert_eq!(show["ids"]["tmdb"], 107113);
     assert!(show["ids"]["tmdb"].is_u64());
     assert_eq!(show["seasons"][0]["episodes"][0]["number"], 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn simkl_distinguishes_write_lock_throttle_and_daily_quota() {
+    let step = Arc::new(AtomicUsize::new(0));
+    let count = step.clone();
+    let stub = Router::new().fallback(any(move |_: Uri, _: Bytes| {
+        let count = count.clone();
+        async move {
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => (StatusCode::BAD_REQUEST, Json(json!({"error":"RATE_LIMIT"}))).into_response(),
+                1 => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "8386")],
+                    Json(json!({"error":"rate_limit"})),
+                )
+                    .into_response(),
+                2 => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "3600")],
+                    Json(json!({"error":"user_limit_exceeded"})),
+                )
+                    .into_response(),
+                _ => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error":"wrong_parameter"})),
+                )
+                    .into_response(),
+            }
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Simkl,
+        client_id: "client".into(),
+        token: "secret".into(),
+        features: Features {
+            history: true,
+            progress: false,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let event: Event = serde_json::from_value(json!({
+        "id":"played","event":"played","at":123,"metaId":"tt1","videoId":"tt1:1:1","season":1,"episode":1
+    }))
+    .unwrap();
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(remote.retry_delay().await <= 3);
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(remote.retry_delay().await <= 3);
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!((3599..=3601).contains(&remote.retry_delay().await));
+    assert_eq!(
+        remote.send("series", &event).await.unwrap_err(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     server.abort();
 }
 

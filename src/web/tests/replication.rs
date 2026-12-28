@@ -445,6 +445,19 @@ async fn remap_unmatched_episodes_through_provider_search() {
         }
     })))
     .await;
+    let mdblist_origin = listen(Router::new().fallback(any(|uri: Uri| async move {
+        let query = uri.query().unwrap_or_default();
+        assert_eq!(uri.path(), "/search/show");
+        if query.contains("quick_search=true") {
+            Json(json!({"search":[{"title":"Origen","year":2020,"ids":{"imdbid":"tt1","tmdbid":1}}],"total":1}))
+        } else {
+            Json(json!({"search":[
+                {"title":"Destino","year":2024,"ids":{"tmdbid":99}},
+                {"title":"Otra serie","year":2023,"ids":{"tvdbid":77}}
+            ],"total":2}))
+        }
+    })))
+    .await;
     let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
     let site = listen(
         router(
@@ -492,6 +505,11 @@ async fn remap_unmatched_episodes_through_provider_search() {
             params![key, "wetrakr", "trakt", "trakt", json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO replicas(account,source,target,service,features,paused) VALUES(?,?,?,?,?,1)",
+            params![key, "wetrakr", "mdblist", "mdblist", json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
+        )
+        .unwrap();
         let change = replica::Change {
             initial: true,
             kind: "series".into(),
@@ -505,6 +523,19 @@ async fn remap_unmatched_episodes_through_provider_search() {
             params![change.key(), serde_json::to_string(&change).unwrap(), i64::MAX],
         )
         .unwrap();
+        let mb = replica::Change {
+            initial: true,
+            kind: "series".into(),
+            event: serde_json::from_value(
+                json!({"id":"mb","event":"played","at":100,"metaId":"tt1","season":2,"episode":3}),
+            )
+            .unwrap(),
+        };
+        db.execute(
+            "INSERT INTO replica_items(target,item,stamp,value,payload,attempts,due,error) VALUES('mdblist',?,100,'present',?,2,?,422)",
+            params![mb.key(), serde_json::to_string(&mb).unwrap(), i64::MAX],
+        )
+        .unwrap();
         manifest
     };
     app.replication
@@ -512,6 +543,11 @@ async fn remap_unmatched_episodes_through_provider_search() {
         .lock()
         .await
         .insert("trakt".into(), target);
+    app.replication
+        .origins
+        .lock()
+        .await
+        .insert("mdblist".into(), mdblist_origin);
     let get = |url: &str| http.get(format!("{site}{url}")).header("cookie", &cookie);
     let post = |path: &str| {
         http.post(format!("{site}{path}"))
@@ -659,6 +695,117 @@ async fn remap_unmatched_episodes_through_provider_search() {
             .unwrap(),
         0
     );
+    let html = get("/replicas/remap?service=mdblist")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Origen (2020)")
+            && html.contains("Temporada 2")
+            && html.contains("Réplica de MDBList")
+            && html.contains("Elegir ficha")
+    );
+    let html = get("/replicas/remap?service=mdblist&source=tt1&kind=series&season=2&q=Destino")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("Destino")
+            && html.contains("2024")
+            && html.contains("name=\"target_meta\" value=\"tmdb:99\"")
+            && html.contains("2 resultados en MDBList")
+    );
+    let chosen = post("/replicas/remap")
+        .form(&[
+            ("service", "mdblist"),
+            ("action", "choose"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "tmdb:99"),
+            ("target_trakt", "0"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+            ("q", "Destino"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chosen.status(), 200);
+    let html = chosen.text().await.unwrap();
+    assert!(
+        html.contains("¿Es la ficha correcta?")
+            && html.contains("Destino (2024)")
+            && html.contains("Temporada en Destino")
+            && html.contains("inputmode=\"numeric\"")
+            && html.contains("Si la ficha de destino solo tiene una temporada, elige 1.")
+    );
+    let saved = post("/replicas/remap")
+        .form(&[
+            ("service", "mdblist"),
+            ("action", "save"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "2"),
+            ("target_meta", "tmdb:99"),
+            ("target_season", "1"),
+            ("target_title", "Destino"),
+            ("target_year", "2024"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 303);
+    let db = app.db.lock().await;
+    let mapping: (String, i64) = db
+        .query_row(
+            "SELECT target_meta,target_season FROM replica_mappings WHERE target='mdblist'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(mapping, ("tmdb:99".into(), 1));
+    let (due, error): (i64, Option<u16>) = db
+        .query_row(
+            "SELECT due,error FROM replica_items WHERE target='mdblist'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(due, 0);
+    assert!(error.is_none());
+}
+
+#[tokio::test]
+async fn provider_cooldown_is_shown_as_wait_not_http_error() {
+    let app = App::<Remote>::new(Connection::open_in_memory().unwrap()).unwrap();
+    let db = app.db.lock().await;
+    db.execute(
+        "INSERT INTO replicas(account,source,target,service,features,cooldown) VALUES('a','src','simkl','simkl',?,unixepoch()+3600)",
+        [json!({"history":true,"progress":false,"ratings":false,"favourites":false}).to_string()],
+    )
+    .unwrap();
+    let status = replicas::status(
+        &db,
+        "simkl",
+        Features {
+            history: true,
+            progress: false,
+            ratings: false,
+            favourites: false,
+        },
+    )
+    .unwrap();
+    assert!(status.label.contains("Réplica en espera"));
+    assert!(status.label.contains("límite de Simkl"));
+    assert!(status.label.contains("se reanuda en"));
+    assert!(!status.label.contains("HTTP 429"));
 }
 
 #[tokio::test]

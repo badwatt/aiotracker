@@ -166,6 +166,42 @@ impl Remote {
             req.send().await.map_err(|_| UP)?
         };
         let status = res.status();
+        if self.cfg.service == Simkl
+            && matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::BAD_REQUEST
+            )
+        {
+            let header_delay = wetrakr_retry_delay(&res);
+            let bytes = res.bytes().await.map_err(|_| UP)?;
+            let error = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|value| {
+                    value["error"]
+                        .as_str()
+                        .map(|text| text.to_ascii_lowercase())
+                })
+                .unwrap_or_default();
+            if status == StatusCode::BAD_REQUEST {
+                if error == "rate_limit" {
+                    // Simkl holds a short per-user write lock and asks to retry shortly.
+                    *self.wetrakr_cooldown.lock().await =
+                        Some(std::time::Instant::now() + Duration::from_secs(2));
+                    return Err(StatusCode::TOO_MANY_REQUESTS);
+                }
+                return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            // A per-second 429 may carry the daily reset header; ignore it.
+            let delay = if error == "rate_limit" {
+                1
+            } else {
+                header_delay
+            };
+            *self.wetrakr_cooldown.lock().await =
+                Some(std::time::Instant::now() + Duration::from_secs(delay));
+            eprintln!("provider simkl rate limited; retry after {delay}s");
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
         if status == StatusCode::TOO_MANY_REQUESTS {
             let delay = wetrakr_retry_delay(&res);
             *self.wetrakr_cooldown.lock().await =
@@ -305,6 +341,28 @@ pub(crate) fn preferred_meta(ids: &Value) -> Option<String> {
     for key in ["tmdb", "tvdb"] {
         if let Some(n) = ids[key]
             .as_u64()
+            .or_else(|| ids[key].as_str()?.parse().ok())
+            .filter(|n| *n > 0)
+        {
+            return Some(format!("{key}:{n}"));
+        }
+    }
+    None
+}
+fn mdblist_meta_from_ids(ids: &Value) -> Option<String> {
+    if let Some(imdb) = ids["imdbid"]
+        .as_str()
+        .or(ids["imdb"].as_str())
+        .filter(|s| valid_imdb(s))
+    {
+        return Some(imdb.into());
+    }
+    for key in ["tmdb", "tvdb"] {
+        let field = if key == "tmdb" { "tmdbid" } else { "tvdbid" };
+        if let Some(n) = ids[field]
+            .as_u64()
+            .or_else(|| ids[field].as_str()?.parse().ok())
+            .or_else(|| ids[key].as_u64())
             .or_else(|| ids[key].as_str()?.parse().ok())
             .filter(|n| *n > 0)
         {
@@ -481,6 +539,93 @@ impl Remote {
             .collect();
         result.sort_by_key(|(number, _)| *number);
         Ok(result)
+    }
+    pub(crate) async fn match_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+        match self.cfg.service {
+            Trakt => self.trakt_meta(kind, id).await,
+            Mdblist => self.mdblist_meta(kind, id).await,
+            _ => Ok(None),
+        }
+    }
+    async fn mdblist_meta(&self, kind: &str, id: &str) -> Result<Option<(String, i64)>> {
+        if self.cfg.service != Mdblist || id.len() > 200 {
+            return Ok(None);
+        }
+        let media = if kind == "movie" { "movie" } else { "show" };
+        let req = self.request(&format!("/search/{media}"), None).query(&[
+            ("query", id),
+            ("quick_search", "true"),
+            ("limit", "1"),
+        ]);
+        let res = match self.execute(req).await {
+            Ok(res) => res,
+            Err(StatusCode::UNPROCESSABLE_ENTITY) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let Some(item) = value["search"].as_array().and_then(|items| items.first()) else {
+            return Ok(None);
+        };
+        let title = item["title"].as_str().unwrap_or_default().trim();
+        Ok((!title.is_empty()).then(|| {
+            (
+                title.chars().take(200).collect(),
+                item["year"].as_i64().unwrap_or(0),
+            )
+        }))
+    }
+    pub(crate) async fn match_search(
+        &self,
+        kind: &str,
+        query: &str,
+    ) -> Result<Vec<MatchCandidate>> {
+        match self.cfg.service {
+            Trakt => self.trakt_search(query).await,
+            Mdblist => self.mdblist_search(kind, query).await,
+            _ => Err(BAD),
+        }
+    }
+    async fn mdblist_search(&self, kind: &str, query: &str) -> Result<Vec<MatchCandidate>> {
+        if self.cfg.service != Mdblist {
+            return Err(BAD);
+        }
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let media = if kind == "movie" { "movie" } else { "show" };
+        let req = self
+            .request(&format!("/search/{media}"), None)
+            .query(&[("query", query), ("limit", "10")]);
+        let res = self.execute(req).await?;
+        let value: Value = res.json().await.map_err(|_| UP)?;
+        let mut result = Vec::new();
+        for item in value["search"].as_array().into_iter().flatten() {
+            let Some(title) = item["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(meta) = mdblist_meta_from_ids(&item["ids"]) else {
+                continue;
+            };
+            result.push(MatchCandidate {
+                title: title.chars().take(200).collect(),
+                year: item["year"].as_i64().unwrap_or(0),
+                meta,
+                trakt: 0,
+            });
+        }
+        Ok(result)
+    }
+    pub(crate) async fn match_seasons(&self, trakt: i64, meta: &str) -> Result<Vec<(u32, usize)>> {
+        if self.cfg.service == Trakt {
+            self.trakt_seasons(trakt, meta).await
+        } else {
+            Ok(Vec::new())
+        }
     }
     pub(crate) async fn retry_delay(&self) -> u64 {
         self.wetrakr_cooldown

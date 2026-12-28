@@ -173,7 +173,15 @@ fn retry(
         } else {
             "Envío aplazado"
         };
-        log(db, target, &format!("{reason} (HTTP {})", status.as_u16()));
+        let detail = if status == StatusCode::TOO_MANY_REQUESTS {
+            format!(
+                "{reason} · límite del proveedor · reintento en {}",
+                duration_label(seconds)
+            )
+        } else {
+            format!("{reason} (HTTP {})", status.as_u16())
+        };
+        log(db, target, &detail);
         db.execute(
             "UPDATE replicas SET cooldown=unixepoch()+? WHERE target=?",
             params![seconds, target],
@@ -217,6 +225,8 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
         ratings: features.ratings && needs("rating"),
     };
     let remote = remote(w, binding, requested).await?;
+    let simkl = remote.name() == "simkl";
+    let batch_limit = if simkl { 50 } else { 25 };
     // One comparison per drain, not per title. Also reconciles a previous write
     // whose HTTP response or local acknowledgement was lost during a restart.
     let snapshot = tokio::time::timeout(Duration::from_secs(60), remote.read())
@@ -246,7 +256,7 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
             while let Some(job) = queue.get(cursor) {
                 let c = &job.change;
                 if let Some(first) = batch.first()
-                    && (batch.len() >= 25
+                    && (batch.len() >= batch_limit
                         || job.attempts > 0
                         || first.attempts > 0
                         || c.field() == "progress"
@@ -308,8 +318,8 @@ async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
                 }
             }
         }
-        // Bound sustained writes even on a large initial import.
-        if cursor < queue.len() {
+        // Bound sustained writes even on a large initial import. Simkl allows one POST per second.
+        if cursor < queue.len() || simkl {
             tokio::time::sleep(Duration::from_millis(1100)).await;
         }
     }

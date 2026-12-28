@@ -39,13 +39,25 @@ pub(super) struct Status {
     pub options: Vec<(&'static str, &'static str, bool, bool)>,
 }
 
+pub(super) fn duration_label(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds >= 3600 {
+        format!("{} h {} min", seconds / 3600, (seconds % 3600) / 60)
+    } else if seconds >= 60 {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
 pub(super) fn status(db: &Connection, binding: &str, primary: Features) -> Result<Status> {
     let row = db.query_row(
         "SELECT features,paused,since,
          (SELECT count(*) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due<9223372036854775807),
          (SELECT max(error) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due<9223372036854775807),
          (SELECT count(*) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due=9223372036854775807),
-         (SELECT count(DISTINCT CASE WHEN json_valid(payload) THEN coalesce(json_extract(payload,'$.event.metaId'),item) ELSE item END) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due=9223372036854775807)
+         (SELECT count(DISTINCT CASE WHEN json_valid(payload) THEN coalesce(json_extract(payload,'$.event.metaId'),item) ELSE item END) FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due=9223372036854775807),
+         r.cooldown,r.service
          FROM replicas r WHERE target=?",
         [binding],
         |r| Ok((
@@ -56,6 +68,8 @@ pub(super) fn status(db: &Connection, binding: &str, primary: Features) -> Resul
             r.get::<_, Option<u16>>(4)?,
             r.get::<_, usize>(5)?,
             r.get::<_, usize>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, String>(8)?,
         )),
     )
     .optional()
@@ -71,37 +85,57 @@ pub(super) fn status(db: &Connection, binding: &str, primary: Features) -> Resul
         ratings: true,
         progress: false,
     };
-    let label = if let Some((raw, off, start, pending, error, blocked, titles)) = row {
-        features = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
-        paused = off;
-        since = start;
-        rejected = blocked;
-        rejected_titles = titles;
-        let mut label = if off {
-            "Réplica en pausa".to_string()
-        } else {
-            "Réplica".to_string()
-        };
-        if let Some(code) = error {
-            label.push_str(&format!(" · HTTP {code}"));
-        }
-        if pending > 0 {
-            label.push_str(&format!(" · {pending} pendientes"));
-        }
-        if rejected > 0 {
-            if rejected_titles == 1 {
-                label.push_str(" · 1 título con rechazos");
+    let label =
+        if let Some((raw, off, start, pending, error, blocked, titles, cooldown, service)) = row {
+            features = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
+            paused = off;
+            since = start;
+            rejected = blocked;
+            rejected_titles = titles;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let waiting = cooldown > now;
+            let mut label = if off {
+                "Réplica en pausa".to_string()
+            } else if waiting {
+                "Réplica en espera".to_string()
             } else {
-                label.push_str(&format!(" · {rejected_titles} títulos con rechazos"));
+                "Réplica".to_string()
+            };
+            if waiting {
+                let provider_name = service
+                    .parse::<provider::Service>()
+                    .map(display_name)
+                    .unwrap_or("proveedor");
+                label.push_str(&format!(
+                    " · límite de {provider_name} · se reanuda en {}",
+                    duration_label(cooldown - now)
+                ));
             }
-        }
-        if !paused && pending + rejected == 0 {
-            label.push_str(" · Al día");
-        }
-        label
-    } else {
-        "Conectado".into()
-    };
+            if let Some(code) = error
+                && !waiting
+            {
+                label.push_str(&format!(" · HTTP {code}"));
+            }
+            if pending > 0 {
+                label.push_str(&format!(" · {pending} pendientes"));
+            }
+            if rejected > 0 {
+                if rejected_titles == 1 {
+                    label.push_str(" · 1 título con rechazos");
+                } else {
+                    label.push_str(&format!(" · {rejected_titles} títulos con rechazos"));
+                }
+            }
+            if !paused && !waiting && pending + rejected == 0 {
+                label.push_str(" · Al día");
+            }
+            label
+        } else {
+            "Conectado".into()
+        };
     Ok(Status {
         label,
         configured,
@@ -839,12 +873,15 @@ async fn remap_view(
         let title_key = (source.clone(), kind.clone());
         if !titles_cache.contains_key(&title_key) {
             let result =
-                tokio::time::timeout(Duration::from_secs(10), target.trakt_meta(&kind, &source))
+                tokio::time::timeout(Duration::from_secs(10), target.match_meta(&kind, &source))
                     .await;
             let value = match result {
                 Ok(Ok(value)) => value,
                 Ok(Err(_)) | Err(_) => {
-                    view.error = "No se pudieron consultar los títulos en Trakt.".into();
+                    view.error = format!(
+                        "No se pudieron consultar los títulos en {}.",
+                        view.target_name
+                    );
                     None
                 }
             };
@@ -853,7 +890,7 @@ async fn remap_view(
         let meta = titles_cache.get(&title_key).cloned().flatten();
         let (title_plain, year) = match meta {
             Some((title, year)) => (title, year),
-            None => ("Sin título".to_string(), 0),
+            None => ("Título no reconocido".to_string(), 0),
         };
         let display = if year > 0 {
             format!("{title_plain} ({year})")
@@ -913,11 +950,7 @@ async fn remap_view(
             view.active_tone = entry.tone;
             view.active_initials = entry.initials.clone();
             view.has_season = season >= 0;
-            view.default_target_season = if season >= 0 {
-                season.to_string()
-            } else {
-                "-1".into()
-            };
+            view.default_target_season = if season >= 0 { "1".into() } else { "-1".into() };
             let typed = query.q.as_deref().unwrap_or_default().trim();
             let search_query = if typed.is_empty() {
                 titles_cache
@@ -932,7 +965,7 @@ async fn remap_view(
             if search && !search_query.is_empty() {
                 match tokio::time::timeout(
                     Duration::from_secs(10),
-                    target.trakt_search(&search_query),
+                    target.match_search(&kind, &search_query),
                 )
                 .await
                 {
@@ -951,7 +984,10 @@ async fn remap_view(
                             .collect();
                     }
                     Ok(Err(_)) | Err(_) => {
-                        view.error = "No se pudo buscar en Trakt. Inténtalo de nuevo.".into();
+                        view.error = format!(
+                            "No se pudo buscar en {}. Inténtalo de nuevo.",
+                            view.target_name
+                        );
                     }
                 }
             }
@@ -1049,7 +1085,7 @@ pub(super) async fn remap_post(
                 let target = remote(&w, &p.target.token, p.target.features).await?;
                 match tokio::time::timeout(
                     Duration::from_secs(10),
-                    target.trakt_seasons(target_trakt, &target_meta),
+                    target.match_seasons(target_trakt, &target_meta),
                 )
                 .await
                 {
