@@ -1,5 +1,6 @@
 use super::*;
 mod features;
+mod replication;
 use crate::provider::Service::*;
 use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -1391,6 +1392,34 @@ async fn connect_multiple_trackers_and_select_active() {
         .await
         .unwrap();
     assert_eq!(select.status(), 200);
+    let review = select.text().await.unwrap();
+    assert!(review.contains("Confirmar cambio de principal"));
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "wetrakr"
+    );
+    let nonce = review
+        .split_once("name=\"nonce\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let select = http
+        .post(format!("{site}/select"))
+        .header("origin", base)
+        .header("cookie", &cookie)
+        .form(&[("service", "trakt"), ("nonce", nonce)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(select.status(), 303);
+    let select = http
+        .get(&site)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         app.account(&manifest).await.unwrap().tracker.name(),
         "trakt"

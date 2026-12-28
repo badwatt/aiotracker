@@ -1,0 +1,320 @@
+use super::*;
+use axum::http::Uri;
+use axum::routing::any;
+
+const BASE: &str = "https://tracker.example";
+const F: Features = Features {
+    history: false,
+    progress: false,
+    ratings: false,
+    favourites: true,
+};
+
+fn config(service: provider::Service) -> Config {
+    Config {
+        service,
+        client_id: "test".into(),
+        token: service.key().into(),
+        features: F,
+    }
+}
+
+fn connect(db: &Connection) {
+    for service in [Trakt, Mdblist, Simkl] {
+        let cfg = config(service);
+        db.execute(
+            "INSERT INTO connections SELECT access,?,?,? FROM users",
+            params![
+                service.key(),
+                serde_json::to_string(&cfg).unwrap(),
+                cfg.token
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO oauth(binding,tokens,owner) SELECT ?,?,access FROM users",
+            params![
+                cfg.token,
+                json!({"access":"demo","refresh":"demo","expires":4102444800_i64}).to_string()
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO active_trackers SELECT access,'trakt' FROM users",
+        [],
+    )
+    .unwrap();
+}
+fn active(db: &Connection, account: &str, target: &str) {
+    db.execute(
+        "INSERT INTO replicas(account,source,target,service,features) VALUES(?,'trakt',?2,?2,?3)",
+        params![account, target, serde_json::to_string(&F).unwrap()],
+    )
+    .unwrap();
+}
+fn pending(db: &Connection, target: &str) -> usize {
+    db.query_row(
+        "SELECT count(*) FROM replica_items WHERE target=? AND payload IS NOT NULL",
+        [target],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+fn event(action: &str, at: i64) -> Event {
+    serde_json::from_value(json!({"id":format!("test{at}"),"event":action,"metaId":"tt1","at":at}))
+        .unwrap()
+}
+async fn wait_for(app: &App<Remote>, target: &str, n: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while pending(&*app.db.lock().await, target) != n {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_preview_only_copies_missing_rows_and_tracks_both_sources() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let version = phase.clone();
+    let primary = listen(Router::new().fallback(any(move |uri: Uri| {
+        let n = version.load(Ordering::SeqCst);
+        async move {
+            Json(match uri.path() {
+                "/sync/last_activities" => json!({"all":n}),
+                "/sync/watchlist/movies/rank/asc" => {
+                    let mut items = vec![
+                        json!({"movie":{"ids":{"imdb":"tt1"}}}),
+                        json!({"movie":{"ids":{"imdb":"tt2"}}}),
+                        json!({"movie":{"ids":{"imdb":"tt3"}}}),
+                    ];
+                    if n > 0 {
+                        items.remove(0);
+                        items.push(json!({"movie":{"ids":{"imdb":"tt4"}}}));
+                    }
+                    Value::Array(items)
+                }
+                "/sync/watchlist/shows/rank/asc" => json!([]),
+                "/sync/watchlist/remove" => json!({"deleted":{"movies":1}}),
+                _ => panic!("unexpected primary request"),
+            })
+        }
+    })))
+    .await;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let writes = log.clone();
+    let target = listen(Router::new().fallback(any(
+        move |method: axum::http::Method, uri: Uri, body: Bytes| {
+            let writes = writes.clone();
+            async move {
+                if method == axum::http::Method::POST {
+                    writes.lock().await.push((
+                        uri.path().to_string(),
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                    ));
+                    return Json(json!({"success":true}));
+                }
+                Json(match uri.path() {
+                    "/sync/last_activities" => json!({"all":"v1"}),
+                    "/watchlist/items" => {
+                        json!({"movies":[{"ids":{"imdb":"tt1"}},{"ids":{"imdb":"tt9"}}]})
+                    }
+                    _ => panic!("unexpected secondary request"),
+                })
+            }
+        },
+    )))
+    .await;
+    let app = App::new(Connection::open_in_memory().unwrap()).unwrap();
+    let site = listen(
+        router(
+            app.clone(),
+            ADMIN_EMAIL.into(),
+            ADMIN_PASSWORD.into(),
+            BASE.into(),
+            false,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let http = client();
+    let cookie = cookie_pair(&login(&http, &site, BASE, ADMIN_EMAIL, ADMIN_PASSWORD).await);
+    let manifest: String = {
+        let db = app.db.lock().await;
+        connect(&db);
+        db.query_row("SELECT manifest FROM users", [], |r| r.get(0))
+            .unwrap()
+    };
+    let mut remote = Remote::new(config(Trakt)).unwrap();
+    remote.test_origin(&primary);
+    app.install(&manifest, remote).await;
+    app.replication
+        .origins
+        .lock()
+        .await
+        .insert("mdblist".into(), target);
+    let post_form = |path: &str| {
+        http.post(format!("{site}{path}"))
+            .header("origin", BASE)
+            .header("cookie", &cookie)
+    };
+    let preview = post_form("/replicas/preview")
+        .form(&[("service", "mdblist"), ("favourites", "on")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preview.status(), 200);
+    let html = preview.text().await.unwrap();
+    assert!(html.contains("+2</strong>"));
+    assert!(html.contains("Entradas exclusivas de MDBList que se conservarán: 1"));
+    assert!(log.lock().await.is_empty());
+    let nonce = html
+        .split_once("name=\"nonce\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let action = |verb: &str, token: &str| {
+        post_form("/replicas").form(&[("service", "mdblist"), ("action", verb), ("nonce", token)])
+    };
+    assert_eq!(
+        action("confirm", "wrong").send().await.unwrap().status(),
+        409
+    );
+    assert_eq!(action("confirm", nonce).send().await.unwrap().status(), 303);
+    wait_for(&app, "mdblist", 0).await;
+    assert_eq!(action("confirm", nonce).send().await.unwrap().status(), 409);
+    {
+        let sent = log.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "/watchlist/items/add");
+        let mut ids = sent[0].1["movies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["ids"]["imdb"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["tt2", "tt3"]);
+    }
+    let limited = listen(Router::new().fallback(any(|| async {
+        (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "120")])
+    })))
+    .await;
+    app.replication
+        .origins
+        .lock()
+        .await
+        .insert("simkl".into(), limited);
+    active(&*app.db.lock().await, &digest(&manifest), "simkl");
+    assert_eq!(action("pause", "").send().await.unwrap().status(), 303);
+    phase.store(1, Ordering::SeqCst);
+    app.refresh(&manifest).await.unwrap();
+    app.refresh(&manifest).await.unwrap();
+    assert_eq!(
+        pending(&*app.db.lock().await, "mdblist"),
+        1,
+        "absence is not a removal"
+    );
+    let send = || {
+        push(
+            State(app.clone()),
+            Path((manifest.clone(), "movie".into(), "tt1.json".into())),
+            Json(event("unwatchlisted", 500)),
+        )
+    };
+    assert_eq!(send().await.unwrap(), 204);
+    assert_eq!(send().await.unwrap(), 204);
+    assert_eq!(pending(&*app.db.lock().await, "mdblist"), 2);
+    assert_eq!(log.lock().await.len(), 1);
+    assert_eq!(action("resume", "").send().await.unwrap().status(), 303);
+    wait_for(&app, "mdblist", 0).await;
+    assert_eq!(log.lock().await.len(), 3);
+    assert_eq!(log.lock().await[2].0, "/watchlist/items/remove");
+    {
+        let db = app.db.lock().await;
+        let (delay,error):(i64,u16)=db.query_row(
+            "SELECT cooldown-unixepoch(),error FROM replicas JOIN replica_items USING(target) WHERE target='simkl' AND payload IS NOT NULL AND error IS NOT NULL LIMIT 1",
+            [],
+            |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(error, 429);
+        assert!(delay >= 110);
+    }
+    assert_eq!(action("stop", "").send().await.unwrap().status(), 303);
+    assert_eq!(
+        app.account(&manifest).await.unwrap().tracker.name(),
+        "trakt"
+    );
+}
+
+#[tokio::test]
+async fn queued_edits_survive_restart_and_unsafe_removals_cancel_older_jobs() {
+    let app = App::<Remote>::new(Connection::open_in_memory().unwrap()).unwrap();
+    let db = Arc::try_unwrap(app).ok().unwrap().db.into_inner();
+    db.execute(
+        "INSERT INTO users VALUES('name','owner','manifest',NULL)",
+        [],
+    )
+    .unwrap();
+    connect(&db);
+    for target in ["simkl", "mdblist"] {
+        active(&db, "account", target);
+    }
+    let send =
+        |name, at| replica::push(&db, "account", "trakt", "movie", &event(name, at)).unwrap();
+    send("watchlisted", 200);
+    send("unwatchlisted", 100);
+    assert_eq!(pending(&db, "simkl"), 1);
+    send("unwatchlisted", 300);
+    assert_eq!(pending(&db, "simkl"), 0);
+    let reopened = App::<Remote>::new(db).unwrap();
+    let db = reopened.db.lock().await;
+    let payload: String = db
+        .query_row(
+            "SELECT payload FROM replica_items WHERE target='mdblist'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<replica::Change>(&payload)
+            .unwrap()
+            .event
+            .event,
+        "unwatchlisted"
+    );
+    db.execute("UPDATE active_trackers SET service='mdblist'", [])
+        .unwrap();
+    for table in ["replicas", "replica_items"] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn full_history_uses_episode_coordinates_and_excludes_stale_progress() {
+    let s = Snapshot {
+        watched: Some(json!({"movies":["tt1"],"episodes":["tmdb:32:2:5"]})),
+        items: vec![
+            json!({"metaId":"tt1","type":"movie","played":true,"at":123}),
+            json!({"metaId":"tt1","type":"movie","progressPercent":22,"at":100}),
+            json!({"metaId":"tt2","type":"movie","progressPercent":25,"at":140}),
+        ],
+        ..Default::default()
+    };
+    let data = replica::library(&s);
+    assert_eq!(data.len(), 3);
+    let ep = data.values().find(|v| v.kind == "series").unwrap();
+    assert_eq!(ep.event.meta_id, "tmdb:32");
+    assert_eq!((ep.event.season, ep.event.episode), (Some(2), Some(5)));
+    let resume = data.values().find(|v| v.field() == "progress").unwrap();
+    assert_eq!(resume.value(), "25.0 %");
+}

@@ -91,11 +91,23 @@ Solo el administrador configura `CLIENT_ID` y `CLIENT_SECRET` en `.env` o al com
 
 1. En **Inicio → Sincronización**, elige qué datos sincronizar.
 2. En **Mis trackers**, pulsa **Conectar** junto al proveedor y autoriza el acceso en su web. Al volver, el enlace privado aparecerá en Inicio. Pulsa el icono de copia a su derecha y pégalo en AIOStreams. Evita compartir capturas donde se vea el enlace.
-3. El primer proveedor se activa automáticamente. Conectar o reconectar otros proveedores no cambia el tracker activo. Para cambiarlo, pulsa **Usar** junto al que prefieras.
+3. El primer proveedor se activa automáticamente. Conectar o reconectar otros proveedores no cambia el tracker activo. Para cambiarlo, pulsa **Usar** junto al que prefieras, revisa las categorías y confirma el cambio.
 4. Para cambiar qué sincroniza el tracker activo, ajusta los interruptores y pulsa **Guardar**. No hace falta volver a autorizarlo.
 5. En **⋯ → Desvincular** eliminas un proveedor y sus credenciales locales. Si es el tracker activo y hay otros vinculados, primero debes pulsar **Usar** en otro; si es el único, se avisa de que se detendrá la sincronización. El historial del proveedor no se modifica.
 
 Los iconos de los proveedores se sirven desde el propio servidor (`/icons/`) y no cargan recursos de terceros en el navegador. En **Capacidades y límites** del panel se muestran las funciones y restricciones de cada tracker (por ejemplo, las limitaciones de borrado de Simkl).
+
+### Réplicas opcionales (interfaz web)
+
+Solo el **principal** se comunica con AIOStreams. Vincular otro tracker no inicia ninguna copia. Para recibir cambios en una o varias cuentas secundarias:
+
+1. Abre **Mis trackers → ⋯ → Configurar réplica** en el destino. Selecciona las categorías activas en el principal que quieras copiar. El progreso está desactivado por defecto.
+2. Pulsa **Comparar bibliotecas**. Comprueba los recuentos, las diferencias de valoración o progreso y las entradas exclusivas. La primera copia solo añade lo que falta; conserva los valores del destino si difieren. Cancela y corrige en el proveedor si lo necesitas. La confirmación es de un solo uso, ligada a la sesión y válida durante diez minutos.
+3. Pulsa **Confirmar y sincronizar**. Desde **Gestionar réplica** puedes pausar envíos (los cambios se siguen acumulando), reanudarlos o desactivar la réplica. Desactivar o reconfigurar descarta la cola anterior, no el historial remoto. Una petición ya enviada puede terminar. Cambiar de principal desactiva todas sus réplicas; reconectar o desvincular una cuenta desactiva las asociadas a ella para evitar enviar datos a una identidad diferente.
+
+Los envíos confirmados por el principal se ponen en cola. Los cambios directos del principal se detectan en una lectura correcta (`pull` o **Sync**). Solo las retiradas explícitas compatibles se propagan: la ausencia de un título en una lectura nunca se interpreta como borrado. Se comparan identificadores comunes y coordenadas de episodio, no títulos. Sin identificadores equivalentes no se garantiza la coincidencia. El destino no alimenta a AIOStreams ni a otras réplicas. Un cambio más reciente del destino con fecha comparable se conserva; sin fechas comparables prevalece el principal tras la primera copia. Se sincroniza el estado de visto, no el número de reproducciones.
+
+Cada destino tiene una cola SQLite independiente y persistente. **Sync** despierta las colas sin saltarse las esperas por cuota. Antes de escribir se consultan las categorías afectadas del destino. Los envíos compatibles se agrupan en lotes de hasta 25. Un lote rechazado se vuelve a intentar por separado. Los errores transitorios tienen espera creciente y se respeta `Retry-After` en segundos; un rechazo definitivo de un elemento se muestra como error y no bloquea el resto. La cola conserva identificadores y valores pendientes; tras confirmar se elimina la carga y queda la referencia de comparación (clave hash, fecha y valor). Protege la base de datos y sus copias de seguridad.
 
 ### Estado, salud y actividad
 

@@ -1,0 +1,244 @@
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) fn start(w: &Arc<Web>) {
+    let wake = w.app.replication.wake.clone();
+    let weak = Arc::downgrade(w);
+    tokio::spawn(async move {
+        loop {
+            let Some(w) = weak.upgrade() else { break };
+            let ready = due(&*w.app.db.lock().await);
+            if let Ok(targets) = ready {
+                for (binding, features) in targets {
+                    let gate = w.app.replication.gate(&binding).await;
+                    let Ok(guard) = gate.try_lock_owned() else {
+                        continue;
+                    };
+                    let w = w.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        if drain(&w, &binding, features).await.is_err() {
+                            eprintln!("replica queue unavailable");
+                        }
+                    });
+                }
+            }
+            drop(w);
+            tokio::select! { _=wake.notified()=>{}, _=tokio::time::sleep(Duration::from_secs(5))=>{} }
+        }
+    });
+}
+
+fn due(db: &Connection) -> rusqlite::Result<Vec<(String, Features)>> {
+    let mut q = db.prepare_cached(
+        "SELECT r.target,r.features FROM replicas r
+         JOIN connections c ON c.binding=r.source
+         JOIN active_trackers a ON a.access=c.access AND a.service=c.service
+         JOIN connections t ON t.binding=r.target AND t.access=c.access AND t.service=r.service
+         WHERE r.paused=0 AND r.cooldown<=unixepoch()
+         AND EXISTS(SELECT 1 FROM replica_items WHERE target=r.target AND payload IS NOT NULL AND due<=unixepoch())",
+    )?;
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut ready = Vec::new();
+    for row in rows {
+        let (target, raw) = row?;
+        if let Ok(f) = serde_json::from_str(&raw) {
+            ready.push((target, f))
+        }
+    }
+    Ok(ready)
+}
+
+struct Job {
+    id: i64,
+    change: Change,
+    attempts: u32,
+}
+fn jobs(db: &Connection, target: &str) -> Result<Vec<Job>> {
+    let mut query=db.prepare(
+          "SELECT id,payload,attempts FROM replica_items WHERE target=? AND payload IS NOT NULL AND due<=unixepoch() ORDER BY stamp,id")
+        .map_err(|_|INTERNAL)?;
+    let mut result = Vec::new();
+    let rows = query
+        .query_map([target], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+            ))
+        })
+        .map_err(|_| INTERNAL)?;
+    for row in rows {
+        let (id, raw, attempts) = row.map_err(|_| INTERNAL)?;
+        let change = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
+        result.push(Job {
+            id,
+            change,
+            attempts,
+        });
+    }
+    Ok(result)
+}
+
+fn complete(db: &Connection, id: i64) -> Result<()> {
+    // Replacing an item assigns a new id. A late acknowledgement can therefore
+    // never discard a newer edit, even if they have the same timestamp.
+    db.execute(
+        "UPDATE replica_items SET payload=NULL,error=NULL WHERE id=?",
+        [id],
+    )
+    .map_err(|_| INTERNAL)?;
+    Ok(())
+}
+
+fn retry(
+    db: &Connection,
+    target: &str,
+    batch: &[&Job],
+    status: StatusCode,
+    delay: u64,
+    reading: bool,
+) -> Result<()> {
+    let permanent = !reading
+        && matches!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST
+        );
+    let seconds = if permanent && batch.len() == 1 {
+        i64::MAX
+    } else if permanent {
+        1
+    } else {
+        delay.max(5u64 << batch[0].attempts.min(9)) as i64
+    };
+    for job in batch {
+        db.execute(
+            "UPDATE replica_items SET error=?,attempts=attempts+1,due=CASE WHEN ?2=9223372036854775807 THEN ?2 ELSE unixepoch()+?2 END WHERE id=?3",
+            params![status.as_u16(),seconds,job.id])
+        .map_err(|_|INTERNAL)?;
+    }
+    if !permanent {
+        db.execute(
+            "UPDATE replicas SET cooldown=unixepoch()+? WHERE target=?",
+            params![seconds, target],
+        )
+        .map_err(|_| INTERNAL)?;
+    }
+    Ok(())
+}
+
+fn reconciled(change: &Change, remote: Option<&Change>) -> bool {
+    match remote {
+        None => change.event.event.starts_with("un"),
+        Some(existing) => {
+            change.initial
+                || existing.value() == change.value()
+                || (existing.event.at > change.event.at && change.event.at > 0)
+        }
+    }
+}
+
+async fn drain(w: &Web, binding: &str, features: Features) -> Result<()> {
+    let queue = jobs(&*w.app.db.lock().await, binding)?;
+    let Some(first) = queue.first() else {
+        return Ok(());
+    };
+    let needs = |field: &str| queue.iter().any(|job| job.change.field() == field);
+    let requested = Features {
+        history: features.history && needs("history"),
+        progress: features.progress && needs("progress"),
+        favourites: features.favourites && needs("favourite"),
+        ratings: features.ratings && needs("rating"),
+    };
+    let remote = remote(w, binding, requested).await?;
+    // One comparison per drain, not per title. Also reconciles a previous write
+    // whose HTTP response or local acknowledgement was lost during a restart.
+    let snapshot = tokio::time::timeout(Duration::from_secs(60), remote.read())
+        .await
+        .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT));
+    let library = match snapshot {
+        Ok(data) => replica::library(&data),
+        Err(status) => {
+            let delay = remote.retry_delay().await;
+            return retry(
+                &*w.app.db.lock().await,
+                binding,
+                &[first],
+                status,
+                delay,
+                true,
+            );
+        }
+    };
+    let mut cursor = 0;
+    while cursor < queue.len() {
+        let mut batch: Vec<&Job> = Vec::new();
+        {
+            let db = w.app.db.lock().await;
+            while let Some(job) = queue.get(cursor) {
+                let c = &job.change;
+                if let Some(first) = batch.first()
+                    && (batch.len() >= 25
+                        || job.attempts > 0
+                        || first.attempts > 0
+                        || c.field() == "progress"
+                        || first.change.field() == "progress"
+                        || c.kind != first.change.kind
+                        || c.event.event != first.change.event.event)
+                {
+                    break;
+                }
+                cursor += 1;
+                let current:bool=db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replica_items i JOIN replicas r USING(target) WHERE i.id=? AND r.paused=0 AND i.payload IS NOT NULL)",
+            [job.id],
+            |r|r.get(0))
+        .map_err(|_|INTERNAL)?;
+                if !current {
+                    continue;
+                }
+                if reconciled(c, library.get(&c.key())) {
+                    complete(&db, job.id)?;
+                    continue;
+                }
+                batch.push(job);
+            }
+        }
+        if batch.is_empty() {
+            continue;
+        }
+        let changes: Vec<_> = batch.iter().map(|j| &j.change).collect();
+        let result = remote.send_batch(&changes).await;
+        let delay = if result == Err(StatusCode::TOO_MANY_REQUESTS) {
+            remote.retry_delay().await
+        } else {
+            0
+        };
+        {
+            let db = w.app.db.lock().await;
+            match result {
+                Ok(()) => {
+                    for job in &batch {
+                        complete(&db, job.id)?;
+                    }
+                }
+                Err(status) => {
+                    retry(&db, binding, &batch, status, delay, false)?;
+                    if !matches!(
+                        status,
+                        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+                    ) {
+                        break;
+                    }
+                }
+            }
+        }
+        // Bound sustained writes even on a large initial import.
+        if cursor < queue.len() {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+        }
+    }
+    Ok(())
+}

@@ -25,7 +25,7 @@ pub(super) enum Change {
 }
 
 // Recheck after password hashing or mail I/O: logout/reset can race the form.
-fn check_session(db: &Connection, user: &auth::User) -> Result<()> {
+pub(super) fn check_session(db: &Connection, user: &auth::User) -> Result<()> {
     db.query_row(
         "SELECT 1 FROM sessions JOIN logins USING(access)
          WHERE access=? AND id=? AND expires>unixepoch() AND email=?",

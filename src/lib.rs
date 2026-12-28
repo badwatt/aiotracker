@@ -48,7 +48,7 @@ impl Features {
         names
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub id: String,
@@ -66,16 +66,18 @@ pub struct Event {
     pub played: bool,
 }
 impl Event {
-    // Match the provider's target: favourites are show-wide; ratings and plays
-    // can address a season or episode. Never store raw media identifiers.
-    fn ordering_key(&self, kind: &str) -> (String, &'static str) {
-        let field = match self.event.as_str() {
+    fn field(&self) -> &'static str {
+        match self.event.as_str() {
             "watchlisted" | "unwatchlisted" => "favourite",
             "rated" | "unrated" => "rating",
             "pause" => "progress",
             "stop" if !self.played => "progress",
             _ => "history",
-        };
+        }
+    }
+    // Favourites are show-wide; ratings and plays can address an episode.
+    fn ordering_key(&self, kind: &str) -> (String, &'static str) {
+        let field = self.field();
         let target = if kind == "series" && field != "favourite" {
             (self.season, self.episode)
         } else {
@@ -87,6 +89,7 @@ impl Event {
 }
 mod oauth;
 pub mod provider;
+mod replica;
 pub mod web;
 #[derive(Default, Serialize, Clone)]
 pub struct Snapshot {
@@ -169,6 +172,7 @@ pub struct App<T> {
     db: Mutex<Connection>,
     accounts: tokio::sync::RwLock<Accounts<T>>,
     notifier: std::sync::RwLock<Option<Arc<notify::Notifier>>>,
+    replication: web::replicas::Runtime,
 }
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
@@ -221,8 +225,10 @@ impl<T: Tracker> App<T> {
               DELETE FROM active_trackers WHERE access=old.access;
             END;",
         )?;
+        tx.execute_batch(replica::SCHEMA)?;
         tx.commit()?;
         Ok(Arc::new(Self {
+            replication: Default::default(),
             db: Mutex::new(db),
             accounts: Default::default(),
             notifier: Default::default(),
@@ -508,9 +514,20 @@ impl<T: Tracker> App<T> {
     }
     pub async fn refresh(&self, token: &str) -> Result<Snapshot> {
         let account = self.account(token).await?;
-        tokio::time::timeout(Duration::from_secs(16), account.tracker.read())
+        let snapshot = tokio::time::timeout(Duration::from_secs(16), account.tracker.read())
             .await
-            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))?;
+        self.observe_replicas(token, &account, &snapshot).await;
+        Ok(snapshot)
+    }
+    async fn observe_replicas(&self, token: &str, account: &Arc<Account<T>>, snapshot: &Snapshot) {
+        if replica::observe(self, token, account, snapshot)
+            .await
+            .is_err()
+        {
+            eprintln!("could not stage replica changes; will recheck on next pull");
+        }
+        self.replication.wake.notify_one();
     }
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
@@ -602,6 +619,7 @@ async fn pull<T: Tracker>(
             return Err(error);
         }
     };
+    app.observe_replicas(&token, &account, &snapshot).await;
     let response = snapshot.response(t.name(), q.since.as_deref())?;
     app.record_sync_success(
         &token,
@@ -715,7 +733,9 @@ async fn push<T: Tracker>(
                 params![key, tracker.name(), target, field, e.at],
             )
             .map_err(|_| INTERNAL)?;
+            replica::push(&tx, &key, tracker.name(), &kind, &e).map_err(|_| INTERNAL)?;
             tx.commit().map_err(|_| INTERNAL)?;
+            app.replication.wake.notify_one();
             // Maintenance failure must not turn a committed delivery into a retry.
             if db
                 .execute("DELETE FROM delivered WHERE created<unixepoch()-604800", [])

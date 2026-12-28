@@ -72,6 +72,19 @@ pub(super) async fn init(
         let db = app.db.lock().await;
         db.execute_batch("CREATE TABLE IF NOT EXISTS logins(access TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,password TEXT,verified INTEGER NOT NULL DEFAULT 0,admin INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access TEXT NOT NULL,expires INTEGER NOT NULL);
+        CREATE TEMP TABLE IF NOT EXISTS replica_previews(session TEXT PRIMARY KEY,nonce TEXT NOT NULL,account TEXT NOT NULL,source TEXT NOT NULL,target TEXT NOT NULL,plan TEXT,expires INTEGER NOT NULL);
+        CREATE TEMP TRIGGER IF NOT EXISTS clear_replica_preview AFTER DELETE ON main.sessions BEGIN
+          DELETE FROM replica_previews WHERE session=old.id;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS stale_replica_preview AFTER INSERT ON main.delivered BEGIN
+          DELETE FROM replica_previews WHERE account=new.account AND (plan IS NULL OR plan<>'');
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS stale_connection_preview AFTER UPDATE ON main.connections BEGIN
+          DELETE FROM replica_previews WHERE source=old.binding OR target=old.binding;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS stale_replica_role AFTER DELETE ON main.replicas BEGIN
+          DELETE FROM replica_previews WHERE source=old.source;
+        END;
         CREATE TEMP TABLE IF NOT EXISTS sync_results(session TEXT PRIMARY KEY,message TEXT NOT NULL,expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS links(email TEXT PRIMARY KEY,token TEXT NOT NULL UNIQUE,expires INTEGER NOT NULL,purpose TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,count INTEGER NOT NULL,expires INTEGER NOT NULL);

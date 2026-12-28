@@ -166,11 +166,14 @@ impl Remote {
             req.send().await.map_err(|_| UP)?
         };
         let status = res.status();
-        if self.cfg.service == Wetrakr && status == StatusCode::TOO_MANY_REQUESTS {
+        if status == StatusCode::TOO_MANY_REQUESTS {
             let delay = wetrakr_retry_delay(&res);
             *self.wetrakr_cooldown.lock().await =
                 Some(std::time::Instant::now() + Duration::from_secs(delay));
-            eprintln!("provider wetrakr rate limited; retry after {delay}s");
+            eprintln!(
+                "provider {} rate limited; retry after {delay}s",
+                self.name()
+            );
         }
         match status.as_u16() {
             200..=299 => Ok(res),
@@ -251,7 +254,7 @@ fn has_errors(v: &Value) -> bool {
         _ => v == true,
     }
 }
-fn identifiers(e: &Event) -> Result<Value> {
+pub(crate) fn identifiers(e: &Event) -> Result<Value> {
     let mut ids = json!({});
     for key in ["imdb", "tmdb", "tvdb"] {
         let supplied = e.ids.as_ref().and_then(|v| v.get(key));
@@ -354,6 +357,52 @@ impl Tracker for Remote {
         }
     }
     async fn send(&self, kind: &str, e: &Event) -> Result<()> {
+        if let Some((path, body)) = self.payload(kind, e)? {
+            self.write(&path, body).await?;
+            self.invalidate_snapshot(path.starts_with("/scrobble/"))
+                .await;
+        }
+        Ok(())
+    }
+}
+
+impl Remote {
+    pub(crate) async fn retry_delay(&self) -> u64 {
+        self.wetrakr_cooldown
+            .lock()
+            .await
+            .map(|end| {
+                end.saturating_duration_since(std::time::Instant::now())
+                    .as_secs()
+                    + 1
+            })
+            .unwrap_or(60)
+    }
+
+    pub(crate) async fn send_batch(&self, changes: &[&crate::replica::Change]) -> Result<()> {
+        let first = changes.first().ok_or(BAD)?;
+        let Some((path, mut body)) = self.payload(&first.kind, &first.event)? else {
+            return Ok(());
+        };
+        for change in &changes[1..] {
+            let (other, mut data) = self.payload(&change.kind, &change.event)?.ok_or(BAD)?;
+            if other != path || change.kind != first.kind {
+                return Err(BAD);
+            }
+            let key = if first.kind == "movie" {
+                "movies"
+            } else {
+                "shows"
+            };
+            body[key]
+                .as_array_mut()
+                .ok_or(BAD)?
+                .append(data[key].as_array_mut().ok_or(BAD)?);
+        }
+        self.write(&path, body).await
+    }
+
+    fn payload(&self, kind: &str, e: &Event) -> Result<Option<(String, Value)>> {
         let service = self.cfg.service;
         let movie = kind == "movie";
         let ids = identifiers(e)?;
@@ -372,7 +421,7 @@ impl Tracker for Remote {
                 .min(99.9);
             if service == Trakt && progress < 1.0 {
                 // Trakt discards scrobbles below 1% with HTTP 422; not a retryable failure.
-                return Ok(());
+                return Ok(None);
             }
             let body = if movie {
                 json!({"movie":{"ids":ids},"progress":progress})
@@ -381,17 +430,12 @@ impl Tracker for Remote {
             } else {
                 json!({"show":{"ids":ids},"episode":{"season":e.season,"number":e.episode},"progress":progress})
             };
-            self.write(
-                if service == Mdblist {
-                    "/scrobble/pause?min_progress=100"
-                } else {
-                    "/scrobble/pause"
-                },
-                body,
-            )
-            .await?;
-            self.invalidate_snapshot(true).await;
-            return Ok(());
+            let path = if service == Mdblist {
+                "/scrobble/pause?min_progress=100"
+            } else {
+                "/scrobble/pause"
+            };
+            return Ok(Some((path.into(), body)));
         }
         let mut leaf = json!({});
         let path = if rating {
@@ -407,7 +451,7 @@ impl Tracker for Remote {
             }
             "/sync/ratings"
         } else {
-            if !favourite && !remove {
+            if !favourite && !remove && e.at > 0 {
                 leaf[if service == Wetrakr {
                     "tracked_at"
                 } else {
@@ -467,10 +511,6 @@ impl Tracker for Remote {
         } else {
             ""
         };
-        self.write(&format!("{path}{suffix}"), body).await?;
-        // The next pull must query the provider again so the write is reflected.
-        self.invalidate_snapshot(false).await;
-        // Keep Simkl's watermark after writes: /activities signals the resulting delta.
-        Ok(())
+        Ok(Some((format!("{path}{suffix}"), body)))
     }
 }

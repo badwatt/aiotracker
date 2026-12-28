@@ -188,6 +188,8 @@ async fn only_addon_routes_exist() {
         "notifications",
         "sync",
         "select",
+        "replicas",
+        "replicas/preview",
         "configure",
         "users",
         "oauth/start",

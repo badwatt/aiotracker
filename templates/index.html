@@ -326,6 +326,15 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
   .type-grid{grid-template-columns:1fr}
   nav a,nav a[aria-current]{font-size:11px;padding:7px 5px}
 }
+.menu .pop a{display:block;color:var(--l);text-decoration:none;padding:10px 12px;font-size:13px;border-radius:8px}
+.menu .pop a:hover{background:#ffffff0b}
+.replica-setup .row{justify-content:space-between}
+.replica-setup .row .toggle{flex:none}
+.replica-setup .actions{margin-top:22px}
+.review-counts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0}
+.review-counts div{background:#1e3024;border-radius:12px;padding:14px}
+.review-counts strong{font-size:26px;color:var(--l)}
+.review-conflicts{max-height:200px;overflow:auto;padding-left:18px;font-size:14px}
 </style>
 </head>
 <body{% if view != "dashboard" %} class="auth"{% endif %}>
@@ -349,7 +358,25 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 </aside>{% endif %}
 <main{% if view == "dashboard" %} data-section="{{ section }}"{% endif %}>
 {% if !message.is_empty() %}<output role="status">{{ message }}</output>{% endif %}
-{% if view == "login" %}
+{% if view == "review" %}
+<em>VISTA PREVIA</em>
+{% if review.switch %}
+<h1>Cambiar de principal</h1>
+<p><strong>{{ review.target }}</strong> sustituirá a {{ review.source }} como único origen para AIOStreams. El principal anterior seguirá conectado.</p>
+<p>Categorías del nuevo principal: {{ review.categories }}.</p>
+{% if review.skipped > 0 %}<p>Réplicas que se desactivarán: {{ review.skipped }}. Se descartarán sus envíos pendientes. Para reactivarlas tendrás que comparar las bibliotecas de nuevo.</p>{% endif %}
+<p>No se modificarán los datos de los proveedores.</p>
+<form class="stack" action="/select" method="post"><input type="hidden" name="service" value="{{ review.service }}"><input type="hidden" name="nonce" value="{{ token }}"><button>Confirmar cambio de principal</button></form>
+{% else %}
+<h1>Activar réplica</h1>
+<p>{{ review.source }} → {{ review.target }} · Solo se añadirá lo que falta.</p>
+<div class="review-counts">{% for count in review.counts %}<div><strong>+{{ count }}</strong><small>{% if loop.index == 1 %}Favoritos{% else if loop.index == 2 %}Vistos{% else if loop.index == 3 %}Valoraciones{% else %}Puntos de reproducción{% endif %}</small></div>{% endfor %}</div>
+<p>Entradas exclusivas de {{ review.target }} que se conservarán: {{ review.exclusive }}. No se borrará nada en la copia inicial.</p>
+{% if !review.conflicts.is_empty() %}<details open><summary>{{ review.conflicts.len() }} diferencias · conservar valores de destino</summary><small>Principal → Réplica. Revisa y corrige en el proveedor antes de confirmar si quieres cambiarlos.</small><ul class="review-conflicts">{% for conflict in review.conflicts %}<li>{{ conflict }}</li>{% endfor %}</ul></details>{% endif %}
+<form class="stack" action="/replicas" method="post"><input type="hidden" name="service" value="{{ review.service }}"><input type="hidden" name="nonce" value="{{ token }}"><button name="action" value="confirm">Confirmar y sincronizar</button></form>
+{% endif %}
+<a class="foot" href="/">Cancelar</a>
+{% else if view == "login" %}
 <h1>Iniciar sesión</h1><p>Accede a tu conexión con AIOStreams.</p>
 <form class="stack" action="/login" method="post">
 <label>Correo electrónico<input type="email" name="email" autocomplete="username" required maxlength="254"></label>
@@ -439,11 +466,11 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 <div class="content grid">
 <section class="services">
 <h2>Mis trackers</h2>
-{% for (key, name, enabled, active, linked, health, limitations) in providers %}
+{% for (key, name, enabled, active, linked, health, limitations, replica) in providers %}
 <div class="row">
 <img class="icon {{ key }}" src="/icons/{{ key }}.png" alt="" width="38" height="38">
 <div>{{ name }}
-{% if active %}<small class="tag">En uso</small>{% else if linked %}<small>Conectado</small>{% endif %}
+{% if active %}<small class="tag">Principal</small>{% else if linked %}<small{% if replica.configured && !replica.paused %} class="tag"{% endif %}>{{ replica.label }}</small>{% endif %}
 {% if !health.is_empty() %}<small class="warn">{{ health }}</small>{% endif %}
 </div>
 <div class="end">
@@ -451,7 +478,8 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 {% if !active %}<form method="post" action="/select"><button name="service" value="{{ key }}" aria-label="Usar {{ name }}">Usar</button></form>{% endif %}
 <details class="menu"><summary aria-label="Opciones de {{ name }}"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"><path d="M5 12h.2M12 12h.2M19 12h.2"/></svg></summary>
 <div class="pop">
-{% if enabled %}<button form="connect" name="service" value="{{ key }}">Reconectar {{ name }} ↗</button>{% endif %}
+{% if !active && !active_key.is_empty() %}<a href="#replica-{{ key }}">{% if replica.configured %}Gestionar réplica{% else %}Configurar réplica{% endif %}</a>{% endif %}
+{% if enabled %}<button form="connect" name="service" value="{{ key }}">Reconectar {{ name }} ↗</button>{% if replica.configured || active %}<small>Reconectar desactiva las réplicas asociadas a esta cuenta.</small>{% endif %}{% endif %}
 <details class="unlink"><summary>Desvincular</summary><form method="post" action="/unlink">
 <input type="hidden" name="service" value="{{ key }}">
 <input type="hidden" name="confirm" value="{% if active %}last{% else %}inactive{% endif %}">
@@ -463,8 +491,8 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 {% else %}<small>No disponible</small>{% endif %}
 </div></div>
 {% endfor %}
-<p class="note">Solo el tracker activo se sincroniza con AIOStreams.</p>
-<details class="provider-meta"><summary>Capacidades y límites</summary><ul>{% for (key, name, enabled, active, linked, health, limitations) in providers %}<li><strong>{{ name }}</strong> {{ limitations }}</li>{% endfor %}</ul></details>
+<p class="note">Solo el principal se sincroniza con AIOStreams. Para crear una réplica, abre el menú ··· de otro tracker conectado.</p>
+<details class="provider-meta"><summary>Capacidades y límites</summary><ul>{% for (key, name, enabled, active, linked, health, limitations, replica) in providers %}<li><strong>{{ name }}</strong> {{ limitations }}</li>{% endfor %}</ul></details>
 </section>
 <form method="post" action="/oauth/start" id="connect">
 <div class="title"><h2>Sincronización</h2>
@@ -502,6 +530,20 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 </form>
 </div>
 </section>
+{% for (key, name, enabled, active, linked, health, limitations, replica) in providers %}
+{% if linked && !active && !active_key.is_empty() %}
+<section class="panel replica-setup" id="replica-{{ key }}" tabindex="-1">
+<a href="#inicio">← Mis trackers</a><h1>Réplica de {{ connected }}</h1>
+<p>{{ connected }} → {{ name }}. Los cambios en {{ name }} no se enviarán al principal ni a AIOStreams.</p>
+{% if replica.configured %}<strong>{{ replica.label }}</strong>
+<form class="actions" action="/replicas" method="post"><input type="hidden" name="service" value="{{ key }}">{% if replica.paused %}<button name="action" value="resume">Reanudar</button>{% else %}<button class="secondary" name="action" value="pause">Pausar envíos</button>{% endif %}<button class="danger" name="action" value="stop">Desactivar réplica</button></form>
+<p>Desactivar o volver a configurar descarta la cola anterior. No borra datos de {{ name }}.</p>{% endif %}
+<form action="/replicas/preview" method="post"><input type="hidden" name="service" value="{{ key }}">
+{% for (field,label,selected,allowed) in replica.options %}<div class="row"><div>{{ label }}{% if !allowed %}<small>Desactivado en el principal</small>{% endif %}</div>
+<select data-switch name="{{ field }}" aria-label="{{ label }}"{% if !allowed %} disabled{% endif %}><option value="on"{% if selected && allowed %} selected{% endif %}>Sí</option><option value="off"{% if !selected || !allowed %} selected{% endif %}>No</option></select></div>{% endfor %}
+<p class="note">{{ limitations }}</p><p class="note">Tras la copia inicial solo se replicarán retiradas explícitas compatibles. Si faltan datos en una lectura no se borrará nada.</p>
+<button>Comparar bibliotecas</button></form></section>
+{% endif %}{% endfor %}
 <section class="panel activity-page" id="actividad" tabindex="-1">
 <h1>Actividad</h1>
 <p>Últimos 30 eventos de tus trackers.</p>

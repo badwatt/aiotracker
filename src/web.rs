@@ -1,6 +1,7 @@
 mod account;
 mod auth;
 mod passkeys;
+pub(crate) mod replicas;
 mod totp;
 use super::*;
 use crate::mail;
@@ -37,6 +38,17 @@ struct Web {
     clients: HashMap<String, ClientInfo>,
 }
 
+type ProviderRow = (
+    String,
+    String,
+    bool,
+    bool,
+    bool,
+    String,
+    String,
+    replicas::Status,
+);
+
 #[derive(Template, Default)]
 #[template(path = "index.html")]
 struct Page {
@@ -47,7 +59,8 @@ struct Page {
     email: String,
     manifest: String,
     connected: String,
-    providers: Vec<(String, String, bool, bool, bool, String, String)>,
+    providers: Vec<ProviderRow>,
+    review: replicas::Review,
     users: Vec<String>,
     legacy: Vec<String>,
     admin: bool,
@@ -236,6 +249,7 @@ pub async fn router(
             .build()?,
         registration,
     });
+    replicas::start(&web);
     Ok(routes(web))
 }
 
@@ -358,6 +372,8 @@ fn routes(web: Arc<Web>) -> Router {
         .route("/admin", post(manage))
         .route("/notifications", post(notifications))
         .route("/select", post(select_provider))
+        .route("/replicas/preview", post(replicas::preview))
+        .route("/replicas", post(replicas::manage))
         .route("/unlink", post(account::unlink))
         .route("/account", post(account::change))
         .route("/sessions/revoke", post(account::revoke_sessions))
@@ -683,6 +699,16 @@ async fn dashboard_page(
             health.insert(row.0, row.1);
         }
     }
+    let primary = active
+        .as_ref()
+        .and_then(|key| configs.get(key))
+        .map(|cfg| cfg.features)
+        .unwrap_or(Features {
+            history: false,
+            favourites: false,
+            progress: false,
+            ratings: false,
+        });
     for (key, name) in names {
         let connected = configs.contains_key(key);
         let is_active = active.as_deref() == Some(key) && connected;
@@ -709,6 +735,14 @@ async fn dashboard_page(
             connected,
             health_label,
             provider_limitations(key).into(),
+            replicas::status(
+                &db,
+                configs
+                    .get(key)
+                    .map(|cfg| cfg.token.as_str())
+                    .unwrap_or_default(),
+                primary,
+            )?,
         ));
     }
     if page.admin {
@@ -1025,6 +1059,7 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
                 .await;
         }
     }
+    w.app.replication.wake.notify_one();
     let sync_message = match aiostreams_config() {
         _ if matches!(provider, Err(StatusCode::NOT_FOUND)) => {
             "Conecta un tracker antes de sincronizar.".to_string()
@@ -1049,7 +1084,10 @@ async fn sync_now(State(w): State<Arc<Web>>, h: HeaderMap) -> Result<Response> {
             error.as_u16()
         ),
     };
-    // Redirect after POST so refreshing the result never repeats the sync.
+    redirect_home(&w, &user, &message).await
+}
+
+async fn redirect_home(w: &Web, user: &auth::User, message: &str) -> Result<Response> {
     let db = w.app.db.lock().await;
     db.execute("DELETE FROM sync_results WHERE expires<=unixepoch()", [])
         .map_err(|_| INTERNAL)?;
@@ -1506,6 +1544,7 @@ async fn save(
 #[derive(Deserialize)]
 struct Selection {
     service: String,
+    nonce: Option<String>,
 }
 async fn select_provider(
     State(w): State<Arc<Web>>,
@@ -1513,7 +1552,11 @@ async fn select_provider(
     Form(f): Form<Selection>,
 ) -> Result<Response> {
     let user = w.user(&headers).await?;
-    activate(&w, user, &f.service, None).await
+    let Some(nonce) = f.nonce else {
+        return replicas::review(&w, user, &f.service, None).await;
+    };
+    let _guard = replicas::reserve(&w, &user, &f.service).await?;
+    activate(&w, user, &f.service, None, &nonce).await
 }
 async fn save_sync(
     State(w): State<Arc<Web>>,
@@ -1530,13 +1573,14 @@ async fn save_sync(
         )
         .await;
     }
-    activate(&w, user, &f.service, Some(features)).await
+    activate(&w, user, &f.service, Some(features), "").await
 }
 async fn activate(
     w: &Web,
     user: auth::User,
     key: &str,
     changes: Option<Features>,
+    nonce: &str,
 ) -> Result<Response> {
     let service: provider::Service = key.parse().map_err(|_| BAD)?;
     let access = user.access.clone();
@@ -1554,6 +1598,9 @@ async fn activate(
             .optional()
             .map_err(|_| INTERNAL)?
             .ok_or(StatusCode::FORBIDDEN)?;
+        if changes.is_none() {
+            replicas::consume(&tx, &user, key, nonce, true)?;
+        }
         let (json, raw_tokens): (String, String) = tx
             .query_row(
                 "SELECT c.config,o.tokens FROM connections c JOIN oauth o ON o.binding=c.binding AND o.owner=c.access WHERE c.access=? AND c.service=?",
@@ -1605,9 +1652,9 @@ async fn activate(
     if changes.is_some() {
         dashboard(w, user, "Sincronización guardada. Actualiza el manifest en AIOStreams para aplicar los cambios.").await
     } else {
-        dashboard(
+        redirect_home(
             w,
-            user,
+            &user,
             "Tracker activo actualizado. Actualiza el manifest en AIOStreams.",
         )
         .await
