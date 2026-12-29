@@ -327,6 +327,45 @@ async fn simkl_catalog_search_and_mapping_ids() {
 }
 
 #[tokio::test]
+async fn mdblist_playback_accepts_string_progress() {
+    let stub = Router::new().fallback(any(|uri: Uri| async move {
+        match uri.path() {
+            "/sync/last_activities" => Json(json!({})),
+            "/sync/playback" => Json(json!([{
+                "type":"episode",
+                "show":{"ids":{"imdb":"tt1"}},
+                "episode":{"season":1,"number":2},
+                "progress":"17.60",
+                "runtime":42,
+                "paused_at":"2025-01-01T00:00:00Z"
+            }])),
+            path => panic!("unexpected request {path}"),
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Mdblist,
+        client_id: String::new(),
+        token: "secret".into(),
+        features: Features {
+            history: false,
+            progress: true,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let snapshot = remote.read().await.unwrap();
+    assert_eq!(snapshot.items.len(), 1);
+    assert_eq!(snapshot.items[0]["progressPercent"], 17.6);
+    assert_eq!(snapshot.items[0]["videoId"], "tt1:1:2");
+    assert_eq!(snapshot.items[0]["durationMs"], 42 * 60 * 1000);
+    server.abort();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {

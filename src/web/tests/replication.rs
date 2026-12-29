@@ -950,9 +950,26 @@ async fn provider_cooldown_is_shown_as_wait_not_http_error() {
     )
     .unwrap();
     assert!(status.label.contains("Réplica en espera"));
-    assert!(status.label.contains("límite de Simkl"));
-    assert!(status.label.contains("se reanuda en"));
+    assert!(status.label.contains("reintento en"));
+    assert!(!status.label.contains("límite de"));
     assert!(!status.label.contains("HTTP 429"));
+    db.execute(
+        "INSERT INTO replica_items(target,item,stamp,value,payload,due,error) VALUES('simkl','x',0,'present','{}',0,429)",
+        [],
+    )
+    .unwrap();
+    let status = replicas::status(
+        &db,
+        "simkl",
+        Features {
+            history: true,
+            progress: false,
+            ratings: false,
+            favourites: false,
+        },
+    )
+    .unwrap();
+    assert!(status.label.contains("límite de Simkl"));
 }
 
 #[tokio::test]

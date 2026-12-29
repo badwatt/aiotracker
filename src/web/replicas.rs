@@ -105,14 +105,26 @@ pub(super) fn status(db: &Connection, binding: &str, primary: Features) -> Resul
                 "Réplica".to_string()
             };
             if waiting {
-                let provider_name = service
-                    .parse::<provider::Service>()
-                    .map(display_name)
-                    .unwrap_or("proveedor");
-                label.push_str(&format!(
-                    " · límite de {provider_name} · se reanuda en {}",
-                    duration_label(cooldown - now)
-                ));
+                if error == Some(429) {
+                    let provider_name = service
+                        .parse::<provider::Service>()
+                        .map(display_name)
+                        .unwrap_or("proveedor");
+                    label.push_str(&format!(
+                        " · límite de {provider_name} · se reanuda en {}",
+                        duration_label(cooldown - now)
+                    ));
+                } else if let Some(code) = error {
+                    label.push_str(&format!(
+                        " · HTTP {code} · reintento en {}",
+                        duration_label(cooldown - now)
+                    ));
+                } else {
+                    label.push_str(&format!(
+                        " · reintento en {}",
+                        duration_label(cooldown - now)
+                    ));
+                }
             }
             if let Some(code) = error
                 && !waiting

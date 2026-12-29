@@ -193,8 +193,10 @@ impl Snapshot {
             }
             Playback => {
                 let p = &r["playback"];
-                let progress = first(&[&r["progress"], &p["progress_percent"]])
+                let raw_progress = first(&[&r["progress"], &p["progress_percent"]]);
+                let progress = raw_progress
                     .as_f64()
+                    .or_else(|| raw_progress.as_str()?.trim().parse::<f64>().ok())
                     .ok_or(UP)?;
                 item["progressPercent"] = json!(progress);
                 // AIOStreams needs a runtime for percentage-only imports on a fresh profile.
