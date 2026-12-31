@@ -642,6 +642,7 @@ pub(super) struct RemapQuery {
     q: Option<String>,
     saved: Option<String>,
     removed: Option<String>,
+    discarded: Option<String>,
 }
 
 #[derive(Default)]
@@ -697,6 +698,7 @@ pub(super) struct RemapSeason {
     pub season: i64,
     pub label: String,
     pub count_label: String,
+    pub episode_label: String,
     pub mapped: String,
 }
 
@@ -796,10 +798,29 @@ fn count_label(kind: &str, season: i64, count: usize) -> String {
     }
 }
 
-fn rejected_groups(
-    db: &Connection,
-    binding: &str,
-) -> Result<std::collections::BTreeMap<(String, String, i64), usize>> {
+fn episode_label(episodes: &std::collections::BTreeSet<u32>) -> String {
+    match episodes.len() {
+        0 => String::new(),
+        1 => format!(
+            "Episodio {}",
+            episodes.iter().next().copied().unwrap_or_default()
+        ),
+        n if n <= 5 => format!(
+            "Episodios {}",
+            episodes
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        n => format!("{n} episodios distintos"),
+    }
+}
+
+type RejectedEpisodes = std::collections::BTreeSet<u32>;
+type RejectedGroups = std::collections::BTreeMap<(String, String, i64), (usize, RejectedEpisodes)>;
+
+fn rejected_groups(db: &Connection, binding: &str) -> Result<RejectedGroups> {
     let mut query = db
         .prepare(
             "SELECT payload FROM replica_items WHERE target=? AND payload IS NOT NULL AND due=9223372036854775807 ORDER BY stamp,id",
@@ -813,9 +834,15 @@ fn rejected_groups(
         let raw = raw.map_err(|_| INTERNAL)?;
         let change: Change = serde_json::from_str(&raw).map_err(|_| INTERNAL)?;
         let season = change.event.season.map(i64::from).unwrap_or(-1);
-        *groups
+        let entry = groups
             .entry((change.event.meta_id, change.kind, season))
-            .or_default() += 1;
+            .or_insert_with(|| (0, std::collections::BTreeSet::new()));
+        entry.0 += 1;
+        if let Some(episode) = change.event.episode
+            && season >= 0
+        {
+            entry.1.insert(episode);
+        }
     }
     Ok(groups)
 }
@@ -965,10 +992,10 @@ async fn remap_view(
     let target = remote(w, &binding, p.target.features).await?;
     let mut titles_cache: HashMap<(String, String), (String, i64, String)> = HashMap::new();
     let mut keys: Vec<_> = groups.into_iter().collect();
-    keys.sort();
+    keys.sort_by(|a, b| a.0.cmp(&b.0));
     let mut title_map: std::collections::BTreeMap<(String, String), RemapTitle> =
         std::collections::BTreeMap::new();
-    for ((source, kind, season), count) in keys {
+    for ((source, kind, season), (count, episodes)) in keys {
         let title_key = (source.clone(), kind.clone());
         if !titles_cache.contains_key(&title_key) {
             let result =
@@ -1048,6 +1075,7 @@ async fn remap_view(
             season,
             label: s_label.clone(),
             count_label: c_label.clone(),
+            episode_label: episode_label(&episodes),
             mapped,
         });
         view.total_groups += 1;
@@ -1248,6 +1276,8 @@ pub(super) async fn remap_get(
         "Correspondencia guardada. Reintento programado."
     } else if query.removed.as_deref() == Some("1") {
         "Correspondencia eliminada."
+    } else if query.discarded.as_deref() == Some("1") {
+        "Grupo descartado. No se volverá a enviar."
     } else {
         ""
     };
@@ -1266,7 +1296,7 @@ pub(super) async fn remap_post(
     };
     let binding = p.target.token.clone();
     let action = f.action.as_deref().unwrap_or("save");
-    if !matches!(action, "choose" | "save" | "remove") {
+    if !matches!(action, "choose" | "save" | "remove" | "discard") {
         return Err(BAD);
     }
     let source = f.source.unwrap_or_default();
@@ -1307,6 +1337,7 @@ pub(super) async fn remap_post(
             q: f.q.clone(),
             saved: None,
             removed: None,
+            discarded: None,
         };
         let mut remap = remap_view(&w, &user, &f.service, &query, false).await?;
         if !remap.active_source.is_empty() {
@@ -1450,6 +1481,20 @@ pub(super) async fn remap_post(
             "Correspondencia eliminada",
         );
         format!("/replicas/remap?service={}&removed=1", f.service)
+    } else if action == "discard" {
+        tx.execute(
+            "UPDATE replica_items SET payload=NULL,error=NULL,due=0,attempts=0 WHERE target=? AND payload IS NOT NULL AND due=9223372036854775807 AND json_valid(payload) AND json_extract(payload,'$.kind')=? AND json_extract(payload,'$.event.metaId')=? AND coalesce(json_extract(payload,'$.event.season'),-1)=?",
+            params![binding, kind, source, season],
+        )
+        .map_err(|_| INTERNAL)?;
+        record_activity_row(
+            &tx,
+            &p.account,
+            &f.service,
+            "replica",
+            "Grupo de rechazos descartado",
+        );
+        format!("/replicas/remap?service={}&discarded=1", f.service)
     } else {
         tx.execute(
             "INSERT INTO replica_mappings(target,source_meta,kind,season,target_meta,target_season,target_title,target_year) VALUES(?,?,?,?,?,?,?,?)

@@ -561,15 +561,16 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
 <ol class="season-list">
 {% for s in t.seasons %}
 <li class="season-row{% if !s.mapped.is_empty() %} is-mapped{% endif %}">
-<div class="season-copy"><strong>{{ s.label }}</strong><small>{{ s.count_label }}</small></div>
+<div class="season-copy"><strong>{{ s.label }}</strong><small>{{ s.count_label }}{% if !s.episode_label.is_empty() %} · {{ s.episode_label }}{% endif %}</small></div>
 {% if !s.mapped.is_empty() %}<span class="season-mapped">Último destino: {{ s.mapped }}</span>{% endif %}
-<div class="season-actions"><form method="get" action="/replicas/remap" aria-label="Elegir ficha para {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="compact">{% if !s.mapped.is_empty() %}Revisar ficha{% else %}Elegir ficha{% endif %}</button></form>{% if !s.mapped.is_empty() %}<form method="post" action="/replicas/remap" aria-label="Quitar correspondencia de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Quitar</button></form>{% endif %}</div>
+<div class="season-actions"><form method="get" action="/replicas/remap" aria-label="Elegir ficha para {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="compact">{% if !s.mapped.is_empty() %}Revisar ficha{% else %}Elegir ficha{% endif %}</button></form>{% if !s.mapped.is_empty() %}<form method="post" action="/replicas/remap" aria-label="Quitar correspondencia de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="remove"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Quitar</button></form>{% endif %}<form method="post" action="/replicas/remap" aria-label="Descartar rechazos de {{ s.label }}"><input type="hidden" name="service" value="{{ remap.service }}"><input type="hidden" name="action" value="discard"><input type="hidden" name="source" value="{{ s.source }}"><input type="hidden" name="kind" value="{{ s.kind }}"><input type="hidden" name="season" value="{{ s.season }}"><button class="ghost compact">Descartar</button></form></div>
 </li>
 {% endfor %}
 </ol>
 </article>
 {% endfor %}
 </div>
+<p class="note remap-note">Si un episodio concreto no existe en la ficha de destino, el proveedor lo rechazará aunque el resto de la temporada ya se haya enviado. Puedes descartar ese grupo sin afectar a los demás.</p>
 {% endif %}
 </section>
 {% endif %}

@@ -600,6 +600,7 @@ async fn remap_unmatched_episodes_through_provider_search() {
     assert!(
         html.contains("Origen (2020)")
             && html.contains("Temporada 2")
+            && html.contains("Episodio 3")
             && html.contains("1 episodio rechazado")
             && html.contains("Elegir ficha")
             && html.contains("Arreglar rechazados")
@@ -911,6 +912,50 @@ async fn remap_unmatched_episodes_through_provider_search() {
     assert_eq!(due, 0);
     assert!(error.is_none());
     drop(db);
+    {
+        let db = app.db.lock().await;
+        let extra = replica::Change {
+            initial: true,
+            kind: "series".into(),
+            event: serde_json::from_value(
+                json!({"id":"extra","event":"played","at":100,"metaId":"tt1","season":3,"episode":1}),
+            )
+            .unwrap(),
+        };
+        db.execute(
+            "INSERT INTO replica_items(target,item,stamp,value,payload,attempts,due,error) VALUES('simkl','extra',0,'present',?,2,?,422)",
+            params![serde_json::to_string(&extra).unwrap(), i64::MAX],
+        )
+        .unwrap();
+    }
+    let discarded = post("/replicas/remap")
+        .form(&[
+            ("service", "simkl"),
+            ("action", "discard"),
+            ("source", "tt1"),
+            ("kind", "series"),
+            ("season", "3"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(discarded.status(), 303);
+    assert_eq!(
+        discarded.headers().get("location").unwrap(),
+        "/replicas/remap?service=simkl&discarded=1"
+    );
+    {
+        let db = app.db.lock().await;
+        let (extra, kept): (usize, usize) = db
+            .query_row(
+                "SELECT sum(item='extra' AND payload IS NOT NULL),sum(item<>'extra' AND payload IS NOT NULL) FROM replica_items WHERE target='simkl'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(extra, 0);
+        assert_eq!(kept, 1);
+    }
     assert_eq!(
         get("/art?url=https%3A%2F%2Fexample.com%2Fa.png")
             .send()
