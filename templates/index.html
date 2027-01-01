@@ -298,10 +298,11 @@ output,.verify{display:block;margin:16px;padding:14px 18px;background:#23382a;bo
 .season-copy{min-width:150px;flex:1}
 .season-copy strong{display:block;font-size:14px;font-weight:700}
 .season-copy small{display:block;color:#96ab9c;font-size:12px;margin-top:2px}
-.season-mapped{font-size:12px;font-weight:600;color:#ffd7a1;background:#332b1c;border-radius:20px;padding:6px 10px;max-width:100%;overflow-wrap:anywhere}
-.season-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
-.season-actions form{margin:0}
-button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;border-radius:22px}
+.season-mapped{font-size:12px;font-weight:600;color:#ffd7a1;background:#332b1c;border-radius:20px;padding:6px 10px;max-width:100%;flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.season-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;flex:none}
+.season-actions form{margin:0;flex:none}
+.season-actions button{white-space:nowrap;flex:none}
+button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;border-radius:22px;white-space:nowrap;flex:none}
 .season-row form button.compact{background:#203126;color:#edf6ec;font-weight:650}
 .season-row form button.compact:hover{background:var(--l);color:#101c11;filter:none}
 .season-row form button.ghost.compact{background:transparent;color:#c6d5c9}
@@ -372,10 +373,10 @@ button.compact,.button.compact{padding:8px 14px;font-size:12px;min-height:36px;b
   .remap-title h2{font-size:22px}
   .season-row{padding:11px;gap:10px}
   .season-copy{min-width:0;flex-basis:100%}
-  .season-actions{margin-left:0;flex:1}
-  .season-actions form{flex:1}
-  .season-actions form button{width:100%}
-  .season-mapped{order:2}
+  .season-mapped{order:1;flex:1 1 100%}
+  .season-actions{margin-left:0;order:2;flex:1 1 100%;flex-wrap:wrap}
+  .season-actions form{flex:1 1 auto;min-width:max-content}
+  .season-actions form button{width:100%;white-space:nowrap}
   .remap-flow-head{align-items:center;gap:14px}
   .remap-flow-head .cover{width:72px;height:72px;font-size:23px}
   .remap-flow-head h1{font-size:34px}
