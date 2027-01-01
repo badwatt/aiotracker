@@ -938,6 +938,8 @@ impl Remote {
             let progress = (100.0 * e.position_ms.ok_or(BAD)? as f64
                 / e.duration_ms.filter(|n| *n > 0).ok_or(BAD)? as f64)
                 .min(99.9);
+            // Providers validate decimal precision strictly (MDBList allows 5 digits total).
+            let progress = (progress * 100.0).round() / 100.0;
             if service == Trakt && progress < 1.0 {
                 // Trakt discards scrobbles below 1% with HTTP 422; not a retryable failure.
                 return Ok(None);

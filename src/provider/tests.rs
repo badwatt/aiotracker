@@ -366,6 +366,44 @@ async fn mdblist_playback_accepts_string_progress() {
 }
 
 #[tokio::test]
+async fn mdblist_scrobble_progress_is_rounded_to_two_decimals() {
+    let body = Arc::new(Mutex::new(None));
+    let log = body.clone();
+    let stub = Router::new().fallback(any(move |uri: Uri, bytes: Bytes| {
+        let log = log.clone();
+        async move {
+            assert_eq!(uri.path(), "/scrobble/pause");
+            *log.lock().await = Some(serde_json::from_slice::<Value>(&bytes).unwrap());
+            StatusCode::NO_CONTENT
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut remote = Remote::new(Config {
+        service: Mdblist,
+        client_id: String::new(),
+        token: "secret".into(),
+        features: Features {
+            history: false,
+            progress: true,
+            favourites: false,
+            ratings: false,
+        },
+    })
+    .unwrap();
+    remote.test_origin(&format!("http://{}", socket.local_addr().unwrap()));
+    let server = tokio::spawn(async move { axum::serve(socket, stub).await.unwrap() });
+    let event: Event = serde_json::from_value(json!({
+        "id":"stop","event":"stop","at":123,"metaId":"tt0062622","positionMs":698522,"durationMs":8931798,"played":false
+    }))
+    .unwrap();
+    remote.send("movie", &event).await.unwrap();
+    let body = body.lock().await.clone().unwrap();
+    assert_eq!(body["progress"], json!(7.82));
+    assert_eq!(body["progress"].to_string(), "7.82");
+    server.abort();
+}
+
+#[tokio::test]
 async fn providers_round_trip_and_fail_closed() {
     for service in [Trakt, Wetrakr, Simkl, Mdblist] {
         let mut remote = Remote::new(Config {
